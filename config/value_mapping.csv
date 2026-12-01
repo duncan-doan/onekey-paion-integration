@@ -23,6 +23,9 @@ VAL-COD-004,codebase,WSE,Sweden,SE,Sweden,Sweden codebase
 VAL-COD-005,codebase,WDK,Denmark,DK,Denmark,Denmark codebase
 VAL-COD-006,codebase,WNO,Norway,NO,Norway,Norway codebase
 VAL-COD-007,codebase,WFI,Finland,FI,Finland,Finland codebase
+VAL-COD-008,codebase,WIT,Italy,IT,Italy,Italy codebase
+VAL-COD-009,codebase,WES,Spain,ES,Spain,Spain codebase
+VAL-COD-010,codebase,WFR,France,FR,France,France codebase
 # Preferred language mapping for HCP,,,,,,
 VAL-PLN-001,preflanguage,en,English,126870001,English,English UK
 VAL-PLN-002,preflanguage,de,German,1031,German,Reuses the ts_preferredlanguage option already set on contacts
@@ -31,6 +34,9 @@ VAL-PLN-004,preflanguage,sv,Swedish,1053,Swedish,Reuses the ts_preferredlanguage
 VAL-PLN-005,preflanguage,no,Norwegian,1044,Norwegian,Reuses the ts_preferredlanguage option already set on contacts
 VAL-PLN-006,preflanguage,da,Danish,1030,Danish,Reuses the ts_preferredlanguage option already set on contacts
 VAL-PLN-007,preflanguage,fi,Finnish,1035,Finnish,Reuses the ts_preferredlanguage option already set on contacts
+VAL-PLN-008,preflanguage,it,Italian,1040,Italian,Italian,Reuses the ts_preferredlanguage option already set on contacts
+VAL-PLN-009,preflanguage,es,Spanish,3082,Spanish,Spanish (Spain),Reuses the ts_preferredlanguage option already set on contacts
+VAL-PLN-010,preflanguage,fr,French,1036,French,French,Reuses the ts_preferredlanguage option already set on contacts
 # Language Code Mapping (for portal LCID if needed),,,,,,
 VAL-LNG-001,language,en_GB,English (UK),1033,English,English UK
 VAL-LNG-002,language,de,German,1031,German,German
@@ -39,6 +45,9 @@ VAL-LNG-004,language,sv,Swedish,1053,Swedish,Swedish
 VAL-LNG-005,language,da,Danish,1030,Danish,Danish
 VAL-LNG-006,language,no,Norwegian,1044,Norwegian,Norwegian
 VAL-LNG-007,language,fi,Finnish,1035,Finnish,Finnish
+VAL-LNG-008,language,it,Italian,1040,Italian,Italian
+VAL-LNG-009,language,es,Spanish,3082,Spanish,Spanish (Spain)
+VAL-LNG-010,language,fr,French,1036,French,French
 # Specialty mapping,,,,,,
 VAL-SPE-001,specialty,01,General Medicine,126870001,General Medicine,
 VAL-SPE-002,specialty,02,Asthma,126870002,Asthma,
@@ -275,6 +284,11 @@ VAL-TSR-013,structuretype,ASS,"Association, Fellowship",126870009,"Association, 
 VAL-TSR-014,structuretype,NET,Network,126870010,Network,DE; global 1TS.NET; new option
 VAL-TSR-015,structuretype,DIV,Miscellaneous,126870011,Miscellaneous,SE; global 1TS.MIS; new option
 VAL-TSR-016,structuretype,UNK,Unknown,126870012,Unknown,UK/NL; global 1TS.UNK; new option
+VAL-TSR-017,structuretype,JUR,Juridical Group - National Organisation - Juridical Entities,126870001,Primary Organisation,France; corporate 1TS.GOR
+VAL-TSR-018,structuretype,GRN,National Group of Organisations,126870001,Primary Organisation,France; corporate 1TS.GOR
+VAL-TSR-019,structuretype,GRR,Regional Group of Institutions,126870001,Primary Organisation,France; corporate 1TS.GOR
+VAL-TSR-020,structuretype,RES,Care Network,126870010,Network,France; corporate 1TS.NET
+VAL-TSR-021,structuretype,UNI,Functional Unit,126870013,Functional Unit,France; corporate 1TS.UNI
 # Title Code Mapping (individual.titleCode -> title decode),,,,,,
 VAL-TIT-001,title,02,Mx,126870001,Mx,Mx
 VAL-TIT-002,title,03,Doctor,126870002,Doctor,Doctor
@@ -901,6 +915,11 @@ VAL-WST-003,workingstatus,P,Part Time,126870003,Part Time,
 VAL-WST-004,workingstatus,W,Regular Substitute,126870004,Regular Substitute,
 VAL-WST-005,workingstatus,T,Market Access,126870005,Market Access,
 VAL-WST-006,workingstatus,N,Unknown Activity,126870006,Unknown Activity,
+VAL-WST-007,workingstatus,I,Intern,126870007,Intern,France
+VAL-WST-008,workingstatus,X,Out Consultation,126870008,Out Consultation,France
+VAL-WST-009,workingstatus,B,Provisional substitute,126870009,Provisional substitute,France
+VAL-WST-010,workingstatus,L,Employee,126870010,Employee,France
+VAL-WST-011,workingstatus,Z,Other,126870011,Other,France
 # HCO-HCO Relation Link Code (workplace.relations[*].linkCode -> ts_affiliation.ts_linktype),,,,,,
 "# Values align with existing local option 126870001 (was placeholder ""test""); insert 002-007 via picklist sync.",,,,,,
 # source_value = child/non-parent label; notes = parent-side label,,,,,,
@@ -953,6 +972,32 @@ VAL-LNK-046,linkcode,UNI,Universityhospital - Center,126870046,Universityhospita
 VAL-LNK-047,linkcode,VAB,Supplied by - VAB -,126870047,Supplied by - VAB -,
 VAL-LNK-048,linkcode,VAS,Supplied by - VAS -,126870048,Supplied by - VAS -,
 VAL-LNK-049,linkcode,VER,Supplied by - VER -,126870049,Supplied by - VER -,
+VAL-LNK-050,linkcode,AMM,Is administered by,126870050,Is administered by,Italy
+VAL-LNK-051,linkcode,COE,Is Etic commitee to,126870051,Is Etic commitee to,Italy
+VAL-LNK-052,linkcode,GRU,is part of the group,126870052,is part of the group,Italy
+VAL-LNK-053,linkcode,CEN,Is centralized by,126870053,Is centralized by,Spain
+VAL-LNK-054,linkcode,FPA,Is owned by,126870054,Is owned by,Spain
+VAL-LNK-055,linkcode,GHP,Belongs to the Hospital Group,126870055,Belongs to the Hospital Group,Spain
+VAL-LNK-056,linkcode,REF,It is referenced by,126870056,It is referenced by,Spain
+VAL-LNK-057,linkcode,ARS,Is ARS,126870057,Is ARS,Spain
+VAL-LNK-058,linkcode,ZBA,Is ZBA,126870058,Is ZBA,Spain
+VAL-LNK-059,linkcode,DIC,Receive guidelines,126870059,Receive guidelines,Spain
+VAL-LNK-060,linkcode,FAP,Receives service by,126870060,Receives service by,Spain
+VAL-LNK-061,linkcode,REP,Receive report,126870061,Receive report,Spain
+VAL-LNK-062,linkcode,CEX,Is an Outpatient consultation of,126870062,Is an Outpatient consultation of,Spain
+VAL-LNK-063,linkcode,GCO,Belongs to Group Purchasing,126870063,Belongs to Group Purchasing,Spain
+VAL-LNK-064,linkcode,ASE,It is advised by,126870064,It is advised by,Spain
+VAL-LNK-065,linkcode,PRO,Is client,126870065,Is client,Spain
+VAL-LNK-066,linkcode,GRF,Functional Group by,126870066,Functional Group by,Spain
+VAL-LNK-067,linkcode,AFF,Is affiliated to,126870067,Is affiliated to,France
+VAL-LNK-068,linkcode,GPA,is part of the economic interest group,126870068,is part of the economic interest group,France
+VAL-LNK-069,linkcode,PUI,Has a hospital pharmacy,126870069,Has a hospital pharmacy,France
+VAL-LNK-070,linkcode,GHT,is in the Territory Hospital Group,126870070,is in the Territory Hospital Group,France
+VAL-LNK-071,linkcode,RES,Is the network of,126870071,Is the network of,France
+VAL-LNK-072,linkcode,TUT,is under administrative supervision of,126870072,is under administrative supervision of,France
+VAL-LNK-073,linkcode,COR,Is coordinated by,126870073,Is coordinated by,France
+VAL-LNK-074,linkcode,GCS,is in the Health Cooperation Group,126870074,is in the Health Cooperation Group,France
+VAL-LNK-075,linkcode,CLN,CLIN - CCLIN,126870075,CLIN - CCLIN,France
 # HCP Professional Type Code (individual.typeCode -> typecode decode),,,,,,
 VAL-TYP-001,hcptype,A,Administrator,126870001,Administrator,Administrator
 VAL-TYP-002,hcptype,C,Researcher/Scientist,126870002,Researcher/Scientist,Researcher/Scientist

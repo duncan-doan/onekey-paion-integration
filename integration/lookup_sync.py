@@ -41,6 +41,9 @@ CODEBASE_ISO_LANGUAGE = {
     "WNO": "nb",
     "WSE": "sv",
     "WFI": "fi",
+    "WIT": "it",
+    "WES": "es",
+    "WFR": "fr",
 }
 
 
