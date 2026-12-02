@@ -34,9 +34,9 @@ VAL-PLN-004,preflanguage,sv,Swedish,1053,Swedish,Reuses the ts_preferredlanguage
 VAL-PLN-005,preflanguage,no,Norwegian,1044,Norwegian,Reuses the ts_preferredlanguage option already set on contacts
 VAL-PLN-006,preflanguage,da,Danish,1030,Danish,Reuses the ts_preferredlanguage option already set on contacts
 VAL-PLN-007,preflanguage,fi,Finnish,1035,Finnish,Reuses the ts_preferredlanguage option already set on contacts
-VAL-PLN-008,preflanguage,it,Italian,1040,Italian,Italian,Reuses the ts_preferredlanguage option already set on contacts
-VAL-PLN-009,preflanguage,es,Spanish,3082,Spanish,Spanish (Spain),Reuses the ts_preferredlanguage option already set on contacts
-VAL-PLN-010,preflanguage,fr,French,1036,French,French,Reuses the ts_preferredlanguage option already set on contacts
+VAL-PLN-008,preflanguage,it,Italian,1040,Italian,Reuses the ts_preferredlanguage option already set on contacts
+VAL-PLN-009,preflanguage,es,Spanish,3082,Spanish,Reuses the ts_preferredlanguage option already set on contacts
+VAL-PLN-010,preflanguage,fr,French,1036,French,Reuses the ts_preferredlanguage option already set on contacts
 # Language Code Mapping (for portal LCID if needed),,,,,,
 VAL-LNG-001,language,en_GB,English (UK),1033,English,English UK
 VAL-LNG-002,language,de,German,1031,German,German

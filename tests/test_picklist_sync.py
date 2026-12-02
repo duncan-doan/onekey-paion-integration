@@ -91,4 +91,9 @@ def test_workingstatus_targets_the_affiliation_global_choice():
         126870004: "Regular Substitute",
         126870005: "Market Access",
         126870006: "Unknown Activity",
+        126870007: "Intern",
+        126870008: "Out Consultation",
+        126870009: "Provisional substitute",
+        126870010: "Employee",
+        126870011: "Other",
     }

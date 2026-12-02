@@ -202,7 +202,7 @@ flowchart LR
 | --- | --- | --- |
 | 0 | 0 instances | 0 instances |
 | 1 | 1 | 1 |
-| 7 (all countries) | 7 at once | 3 at once, 4 wait in the queue |
+| 7 (prod's countries) | 7 at once | 3 at once, 4 wait in the queue |
 
 With a cap of 3, up to 9 instances can run when all three queues have work:
 3 full syncs, 3 retries and 3 deltas. In practice the full syncs run on the
@@ -315,7 +315,7 @@ The window ends when the delta worker runs, after the retry.
 | `host.json` `queues.maxPollingInterval` | 30 s | Longest wait before a new message is noticed |
 | `FULL_MAX_DELIVERIES` / `RETRY_MAX_DELIVERIES` | 2 / 2 | Tries before the worker poisons a failed full sync / retry; busy full-sync deliveries are not tries (`integration/queue_sync.py`) |
 | Maximum instance count | 3 | Countries running at once, per worker |
-| `ONEKEY_CODBASE` | `WUK,WDE,WNL,WDK,WNO,WSE,WFI` | Countries the timers enqueue |
+| `ONEKEY_CODBASE` | `WUK,WDE,WNL,WDK,WNO,WSE,WFI`; test adds `WIT,WES` after their first full loads | Countries the timers enqueue |
 | `SYNC_SCHEDULE` | `true` | Timers enqueue; `false` stops them |
 | `SYNC_DELTA_FROM` | unset | Fixed delta start for every country while set |
 | `SYNC_SKIP_UNCHANGED` | `true` | Records that already hold their values are not written. Needed for continuations |

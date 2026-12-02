@@ -134,7 +134,7 @@ function and ad-hoc retrieval use search. The scheduled full and delta jobs do n
 **Code lists.**
 `POST /ok/searchCodeList` returns one list for one territory and language (for example German specialty
 codes for WDE). The language follows the territory: WUK English, WDE German, WNL Dutch, WDK Danish, WNO
-Norwegian Bokmål, WSE Swedish, WFI Finnish.
+Norwegian Bokmål, WSE Swedish, WFI Finnish, WIT Italian, WES Spanish, WFR French.
 
 Territory is exclusive. Each request sends `codBase` (for example `WDE`) or an ISO country, never both.
 
@@ -285,7 +285,11 @@ is missing, the hospital and group are left as they are rather than cleared.
 `ts_department` points at the main workplace account, `ts_hospital` at that workplace's parent and
 `ts_hospitalgroup` at the hospital's parent. Each parent is OneKey's `managerWorkplaceEid` first, then the
 HIE ("Is managed by") parent when that is a group of organisations (structure GOR or POR); a contact
-whose workplace or hospital has neither gets the field cleared. A manager that is the workplace itself, or
+whose workplace or hospital has neither gets the field cleared. Other relation types are not followed,
+even when they point at a group: Italy's GRU ("is part of the group", 25 hospitals to GOR groups on UAT),
+Spain's GHP ("Belongs to the Hospital Group", 196 hospitals to another hospital) and the UK's GRP ("Is
+secondary address of") load as `ts_affiliation` rows only, so those hospitals' contacts get no group. In
+test, only the Netherlands has hospitals under an HIE group. A manager that is the workplace itself, or
 an account the full sync retired, or (in a complete full sync) one outside the contract, is not taken as
 a hospital. The sync no longer writes
 `parentcustomerid` or the `department` text. A person whose individual, activity, or

@@ -11,8 +11,11 @@ This guide is the build reference for OneKey code lists in Dataverse. It covers 
 | Norway | `WNO` | Norwegian Bokmål | 1044 |
 | Sweden | `WSE` | Swedish | 1053 |
 | Finland | `WFI` | Finnish | 1035 |
+| Italy | `WIT` | Italian | 1040 |
+| Spain | `WES` | Spanish | 3082 |
+| France | `WFR` | French | 1036 |
 
-Counts in this guide come from the German exports (`WDE_*.json` and `output/codelists/DE_picklists.csv`). The other six country files are loaded with the same rules when they are available.
+Counts in this guide come from the German exports (`WDE_*.json` and `output/codelists/DE_picklists.csv`). The other nine country files are loaded with the same rules when they are available.
 
 The current sync (`integration/picklist_sync.py`, `config/value_mapping.csv`, `config/picklist_targets.csv`) publishes one English label (LCID 1033) and keys the row by local code only. That is enough for gender and status. It is not enough for specialty, HCO type, title, or any list whose code changes meaning by country.
 
@@ -44,7 +47,7 @@ The local code is only a key inside one country. German `SP` `01` is `miCode` `0
 
 UK `LEX` `C` is `miCode` `00CH` (Retail Chemist). German `LEX` `C` is `miCode` `0018` (Cabinet / Praxis). Those are two values.
 
-Decode with **country + list + local code**. A map keyed only by `01` cannot be shared across the seven countries. `config/value_mapping.csv` currently has about 200 specialty rows in that shape.
+Decode with **country + list + local code**. A map keyed only by `01` cannot be shared across the ten countries. `config/value_mapping.csv` currently has about 200 specialty rows in that shape.
 
 ### 2.2 Same value as the global list
 
@@ -139,7 +142,7 @@ Alternate key: `ts_codbase` + `ts_list` + `ts_externalid`.
 
 ### Step 1. Provision languages
 
-In the Power Platform admin center, add German, Dutch, Danish, Norwegian Bokmål, Swedish, and Finnish. English 1033 stays the base language. A label for a language that is not provisioned is never shown.
+In the Power Platform admin center, add German, Dutch, Danish, Norwegian Bokmål, Swedish, Finnish, Italian, Spanish, and French. English 1033 stays the base language. A label for a language that is not provisioned is never shown.
 
 ### Step 2. Create the three tables
 
@@ -147,9 +150,9 @@ Create `ts_okcode`, `ts_oklabel`, and `ts_okcountry` with the columns and altern
 
 ### Step 3. Load code lists
 
-For each `codBase` in `WUK`, `WDE`, `WNL`, `WDK`, `WNO`, `WSE`, `WFI`:
+For each `codBase` in `WUK`, `WDE`, `WNL`, `WDK`, `WNO`, `WSE`, `WFI`, `WIT`, `WES`, `WFR`:
 
-1. Fetch each list in that country's `isoLanguage` (`en`, `de`, `nl`, `da`, `nb`, `sv`, `fi`) so `longLocalizedLabel` is the local text.
+1. Fetch each list in that country's `isoLanguage` (`en`, `de`, `nl`, `da`, `nb`, `sv`, `fi`, `it`, `es`, `fr`) so `longLocalizedLabel` is the local text.
 2. For each code, upsert `ts_okcode` on list + `miCode`. Set `ts_corporateeid` when present.
 3. Upsert `ts_oklabel` for that country's LCID from `longLocalizedLabel`. When loading `WUK`, also write LCID 1033 from `longLabel`, and copy that English text into `ts_okcode.ts_name`.
 4. Upsert `ts_okcountry` with `codBase`, list, and `externalId`.
@@ -164,7 +167,7 @@ Worked result for German specialty `01`:
 | `ts_oklabel` | `1033` = General Medicine, `1031` = Allgemeinmedizin |
 | `ts_okcountry` | `WDE` + `SP` + `01` → that code |
 
-`SP` `L0` is a second `ts_okcode` (`miCode` `03DT`, parent still `1SP.0100`). Dutch, Danish, Norwegian, Swedish, and Finnish labels are added on the same `000J` row only when that country's file has `miCode` `000J`.
+`SP` `L0` is a second `ts_okcode` (`miCode` `03DT`, parent still `1SP.0100`). Dutch, Danish, Norwegian, Swedish, Finnish, Italian, Spanish, and French labels are added on the same `000J` row only when that country's file has `miCode` `000J`.
 
 ### Step 4. Add lookups on the business tables
 
@@ -222,7 +225,7 @@ A German workplace with specialty `01` stores the `ts_okcode` row for `SP` / `00
 
 ## 6. What the sync must not do
 
-- Key a specialty or HCO type by local code alone. `01` is not one value across seven countries.
+- Key a specialty or HCO type by local code alone. `01` is not one value across ten countries.
 - Replace `ts_oklabel` for 1031 when loading Sweden. Each language is its own row.
 - Copy `corporateLongLabel` over the local label. The parent is for reporting. The selectable value stays Abteilung, not "Hospital (General)".
 - Insert a code into a country that did not send it.
