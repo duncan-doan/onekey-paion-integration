@@ -958,6 +958,7 @@ class DynamicSyncEngine:
                 child not in latest_hie or started > latest_hie[child][1]
             ):
                 latest_hie[child] = (parent, started)
+        group_structure = self.config.get_value("structuretype", "GOR")
 
         def parent_of(workplace_eid: str) -> str | None:
             manager = (workplaces.get(workplace_eid) or {}).get(
@@ -973,7 +974,10 @@ class DynamicSyncEngine:
             structure = str(
                 (workplaces.get(parent) or {}).get("structureTypeCode") or ""
             ).upper()
-            return parent if structure in {"GOR", "POR"} else None
+            # A group is any structure on GOR's option (POR; France's JUR, GRN
+            # and GRR), the same rule contact placement uses.
+            is_group = self.config.get_value("structuretype", structure) == group_structure
+            return parent if group_structure and is_group else None
 
         levels: dict[str, int] = {}
 
@@ -3283,8 +3287,9 @@ class DynamicSyncEngine:
 
         The HIE parent is the account's direct parent in OneKey's hierarchy
         (an HIE "Is managed by" relation, written by the HCO-HCO phase before
-        contacts). A group of organisations has structure type GOR or POR. An
-        ended relation is ignored; of several, the one that started last wins.
+        contacts). A group of organisations is any structure type mapped to
+        GOR's option: GOR, POR, and France's JUR, GRN and GRR. An ended
+        relation is ignored; of several, the one that started last wins.
         """
         ids = sorted({str(i).lower() for i in account_ids if i})
         hie = self.config.get_value("linkcode", "HIE")

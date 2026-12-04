@@ -998,6 +998,10 @@ VAL-LNK-072,linkcode,TUT,is under administrative supervision of,126870072,is und
 VAL-LNK-073,linkcode,COR,Is coordinated by,126870073,Is coordinated by,France
 VAL-LNK-074,linkcode,GCS,is in the Health Cooperation Group,126870074,is in the Health Cooperation Group,France
 VAL-LNK-075,linkcode,CLN,CLIN - CCLIN,126870075,CLIN - CCLIN,France
+VAL-LNK-076,linkcode,BTC,Belongs to cooperation,126870076,Belongs to cooperation,Netherlands; Dutch labels: Onderdelen zijn / Overkoepelende organisatie
+VAL-LNK-077,linkcode,FIG,Pharma Group,126870077,Pharma Group,Netherlands; Dutch labels: FIG Overeenkomst met / FIG inkoop bij
+VAL-LNK-078,linkcode,GRC,Contract CG CVRM,126870078,Contract CG CVRM,Netherlands; Dutch labels: Gecontracteerde Huisartsenpraktijk CVRM / Gecontracteerd Zorggroep CVRM
+VAL-LNK-079,linkcode,WOW,Participant of,126870079,Participant of,Netherlands; Dutch labels: Werkt samen met / Neemt deel aan
 # HCP Professional Type Code (individual.typeCode -> typecode decode),,,,,,
 VAL-TYP-001,hcptype,A,Administrator,126870001,Administrator,Administrator
 VAL-TYP-002,hcptype,C,Researcher/Scientist,126870002,Researcher/Scientist,Researcher/Scientist

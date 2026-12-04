@@ -656,7 +656,7 @@ These field names come from `flatten_hco()` in `onekey/parse.py`:
 | `officialName` | workplace.officialName | Legal/official name |
 | `usualName` | workplace.usualName | Common name |
 | `typeCode` | workplace.typeCode | HCO type (HAU, ACT, etc.) |
-| `typeLabel` | workplace.typeCorporateLabel | Type description |
+| `typeLabel` | workplace.typeCorporateLabel, else workplace.typeLabel | Type description (local language when OneKey sends no English label, e.g. France) |
 | `activityLocationCode` | workplace.activityLocationCode | Location type (H, S, N) |
 | `statusCode` | workplace.statusCode | Status (3=Valid, 9=Invalid) |
 | `parentWorkplaceEid` | workplace.managerWorkplaceEid | Parent HCO ID |
@@ -678,7 +678,7 @@ These field names come from `flatten_hcp()` in `onekey/parse.py`:
 | `genderCode` | individual.genderCode | Gender (M/F) |
 | `title` | individual.titleCode | Title code |
 | `typeCode` | individual.typeCode | HCP type (M, P, D, etc.) |
-| `typeLabel` | individual.typeCorporateLabel | Type description |
+| `typeLabel` | individual.typeCorporateLabel, else individual.typeLabel | Type description (local language when OneKey sends no English label, e.g. France) |
 | `specialtyCode` | individual.ada.SP_1.code | Primary specialty code |
 | `specialtyLabel` | individual.ada.SP_1.codeCorporateLabel | Specialty description |
 | `statusCode` | individual.statusCode | Status (3=Valid) |

@@ -284,10 +284,12 @@ there; a workplace OneKey itself closed still places it, as in the full sync. Wh
 is missing, the hospital and group are left as they are rather than cleared.
 `ts_department` points at the main workplace account, `ts_hospital` at that workplace's parent and
 `ts_hospitalgroup` at the hospital's parent. Each parent is OneKey's `managerWorkplaceEid` first, then the
-HIE ("Is managed by") parent when that is a group of organisations (structure GOR or POR); a contact
+HIE ("Is managed by") parent when that is a group of organisations (a structure on GOR's option: GOR,
+POR, and France's JUR, GRN and GRR); a contact
 whose workplace or hospital has neither gets the field cleared. Other relation types are not followed,
 even when they point at a group: Italy's GRU ("is part of the group", 25 hospitals to GOR groups on UAT),
-Spain's GHP ("Belongs to the Hospital Group", 196 hospitals to another hospital) and the UK's GRP ("Is
+Spain's GHP ("Belongs to the Hospital Group", 196 hospitals to another hospital), France's GHT (64 legal
+entities and establishments to GHT groups) and GCS (31 hospital-to-hospital links), and the UK's GRP ("Is
 secondary address of") load as `ts_affiliation` rows only, so those hospitals' contacts get no group. In
 test, only the Netherlands has hospitals under an HIE group. A manager that is the workplace itself, or
 an account the full sync retired, or (in a complete full sync) one outside the contract, is not taken as

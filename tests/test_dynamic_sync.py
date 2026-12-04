@@ -1860,6 +1860,56 @@ def test_an_individual_without_a_state_code_is_judged_by_its_status_code_for_lev
     assert engine._population_hierarchy_levels(*_level_packets(workplace, {"statusCode": "3"})) == {"WUKD1": 3}
 
 
+def _hie_parent(workplace_eid):
+    return {"typeCode": "workplaceToWorkplaceLink", "onekeyEid": workplace_eid, "linkCode": "HIE", "isParent": True}
+
+
+def _france_level_packets(workplaces, main_workplace_eid):
+    """The population for one active HCP whose main activity is at ``main_workplace_eid``."""
+    return (
+        [{"entityType": "WORKPLACE", "workplace": workplace} for workplace in workplaces],
+        [{"entityType": "INDIVIDUAL", "individual": {"individualEid": "WFRI1", "stateCode": "ACT"}}],
+        [{"entityType": "ACTIVITY", "activity": {"activityEid": "WFRA1", "individualEid": "WFRI1",
+                                                  "workplaceEid": main_workplace_eid,
+                                                  "isMainActivity": True, "stateCode": "ACT"}}],
+    )
+
+
+# France's JUR, GRN and GRR map to GOR's structure option, so contact placement
+# takes them as groups; levels must too, not only the codes GOR and POR.
+@pytest.mark.parametrize("structure", ["JUR", "GRN", "GRR"])
+def test_a_french_group_above_the_hcps_establishment_is_its_hospital_for_levels(tmp_path, structure):
+    engine, _ = _engine(tmp_path, BulkDataverse())
+    workplaces = [
+        {"workplaceEid": "WFRJ1", "structureTypeCode": structure},
+        {"workplaceEid": "WFRE1", "structureTypeCode": "ETA", "relations": [_hie_parent("WFRJ1")]},
+    ]
+    levels = engine._population_hierarchy_levels(*_france_level_packets(workplaces, "WFRE1"))
+    assert levels == {"WFRE1": 3, "WFRJ1": 2}
+
+
+@pytest.mark.parametrize("structure", ["JUR", "GRN", "GRR"])
+def test_a_french_group_above_the_hcps_hospital_is_its_group_for_levels(tmp_path, structure):
+    engine, _ = _engine(tmp_path, BulkDataverse())
+    workplaces = [
+        {"workplaceEid": "WFRJ1", "structureTypeCode": structure},
+        {"workplaceEid": "WFRE1", "structureTypeCode": "ETA", "relations": [_hie_parent("WFRJ1")]},
+        {"workplaceEid": "WFRS1", "structureTypeCode": "SER", "managerWorkplaceEid": "WFRE1"},
+    ]
+    levels = engine._population_hierarchy_levels(*_france_level_packets(workplaces, "WFRS1"))
+    assert levels == {"WFRS1": 3, "WFRE1": 2, "WFRJ1": 1}
+
+
+def test_an_hie_parent_that_is_not_a_group_gives_no_level(tmp_path):
+    engine, _ = _engine(tmp_path, BulkDataverse())
+    workplaces = [
+        {"workplaceEid": "WFRE2", "structureTypeCode": "ETA"},
+        {"workplaceEid": "WFRE1", "structureTypeCode": "ETA", "relations": [_hie_parent("WFRE2")]},
+    ]
+    levels = engine._population_hierarchy_levels(*_france_level_packets(workplaces, "WFRE1"))
+    assert levels == {"WFRE1": 3}
+
+
 def test_a_workplace_that_manages_itself_is_nobodys_hospital(tmp_path):
     dataverse = KnownDataverse(accounts={"WNLH1"})
     engine, _ = _engine(tmp_path, dataverse)

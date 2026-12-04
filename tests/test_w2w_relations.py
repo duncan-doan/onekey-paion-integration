@@ -200,6 +200,20 @@ def test_transform_w2w_hie_is_primary_on_both_sides():
         assert payload["ts_isparent"] is is_parent
 
 
+def test_transform_w2w_decodes_dutch_link_types():
+    # WNL sends these four codes; unmapped, their rows loaded with no link type.
+    engine = create_transform_engine(load_mapping_config())
+    for link, option in (("BTC", 126870076), ("FIG", 126870077), ("GRC", 126870078), ("WOW", 126870079)):
+        edge = {
+            "fromWorkplaceEid": "WNLH00335785",
+            "toWorkplaceEid": "WNLH00018536",
+            "isParent": True,
+            "linkCode": link,
+            "ts_externalid": affiliation_external_id("WNLH00335785", "WNLH00018536", link),
+        }
+        assert engine.transform_w2w_affiliation(edge).get("ts_linktype") == option, link
+
+
 def test_collect_w2w_filters_out_of_contract_related():
     parent_row = {
         "workplace": {
