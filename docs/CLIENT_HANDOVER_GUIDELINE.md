@@ -251,6 +251,20 @@ record rather than blocking the load.
 Workplaces from the population walk are flattened and upserted to `account`. The parent account is not
 bound in this phase. Binding it here would fail whenever the parent appears later in the same extract.
 
+National IDs come from the workplace's `externalKeys`. Only France sends them on UAT (December 2026):
+
+| OneKey key | Meaning | Account column | Mapping row |
+| --- | --- | --- | --- |
+| E4 | FINESS of the site (on a legal entity, JUR, its own legal-entity FINESS) | `ts_finess` | HCO-029 |
+| EF | FINESS of the legal entity the site belongs to; shared by all its sites | `ts_finesslegal` | HCO-030 |
+| E1 | SIRET (business register: SIREN plus site number) | `ts_siret` | HCO-031 |
+| E3 | CIP code (OneKey label "CIP pharmacie") | `ts_cipcode` | HCO-032 |
+
+Each is written as OneKey sends it (text, at most 20 characters). An ID that OneKey no longer sends is
+cleared, so the sync owns these columns. Other countries send no IDs and keep the columns empty. On UAT,
+77% of French establishments (ETA) and 93% of legal entities (JUR) carry a FINESS, and 3,621 workplaces
+carry a legal FINESS (1,991 distinct).
+
 #### Phase 2 — Addresses
 
 Each workplace address becomes a `customeraddress` whose `parentid` is the account from phase 1, on
@@ -296,6 +310,11 @@ an account the full sync retired, or (in a complete full sync) one outside the c
 a hospital. The sync no longer writes
 `parentcustomerid` or the `department` text. A person whose individual, activity, or
 workplace is outside the contracted set for this extract is skipped.
+
+The individual's RPPS (OneKey `externalKeys` I8, France only; 11 digits) is written to `contact.ts_rpps`
+(mapping row HCP-021) and cleared when OneKey no longer sends it. A row built without the individual
+record leaves the column as it is. On UAT, 92% of French individuals have one: doctors and pharmacists
+96%, nurses 38%.
 
 The same resolved lookup chain sets `account.ts_hierarchylevel`: an Account referenced by
 `ts_department` is level 3, by `ts_hospital` is level 2, and by `ts_hospitalgroup` is level 1.
@@ -542,6 +561,15 @@ Example: write OneKey fax number to a custom column `ts_fax` on `account`.
 
 Use the logical name, not the display name. `ts_fax` is the logical name. A display name such as "Fax" is
 not accepted by the Web API.
+
+A national ID needs no flatten change. Every `externalKeys` entry is already flattened as
+`externalKey<type code>`, e.g. `externalKeyE4`. To map another type, add a row with that source field, as
+HCO-029 to HCO-032 and HCP-021 do. When OneKey stops sending that ID, the column is cleared.
+
+Account and contact are required tables. A mapped column that is missing in an environment stops every
+sync there at validation. Create the column in test and prod (for example by importing the solution)
+before deploying its mapping row. Then run one full sync per affected country: a delta fills only the
+records that changed.
 
 For a choice column, add `value_mapping.csv` rows and a `picklist_targets.csv` row, and set the
 transform to `decode:` plus that mapping type. For a lookup to an existing reference table, set `is_lookup`

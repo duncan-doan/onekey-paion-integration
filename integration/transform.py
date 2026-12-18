@@ -49,6 +49,9 @@ def catalog_bind_name(logical_name: str) -> str:
 # empty one to None, so an empty slot means OneKey no longer has that value.
 _SLOT_FIELD = re.compile(r"^(specialtyCode|telephone)\d+$")
 
+# National IDs flattened from OneKey externalKeys (onekey.parse.external_key_values).
+_EXTERNAL_KEY_FIELD = re.compile(r"^externalKey[A-Z0-9]+$")
+
 
 # Mapped account fields that are not on the flattened workplace: the sync
 # derives them outside this transform (HCO-027 level in a full sync's account
@@ -115,6 +118,12 @@ class TransformEngine:
             if fm.target_field.startswith("address1_"):
                 continue
             if fm.target_field == "parentaccountid" or fm.source_field in _DERIVED_ACCOUNT_FIELDS:
+                continue
+
+            external = self._external_key_payload(fm, source)
+            if external is not None:
+                for column, value in external.items():
+                    (payload if value is not None else emptied)[column] = value
                 continue
 
             cleared = self._cleared_slot(fm, source)
@@ -198,6 +207,12 @@ class TransformEngine:
             if fm.target_field.startswith("address1_"):
                 continue
             if fm.target_field in CONTACT_ACCOUNT_LOOKUPS:
+                continue
+
+            external = self._external_key_payload(fm, source)
+            if external is not None:
+                for column, value in external.items():
+                    (payload if value is not None else emptied)[column] = value
                 continue
 
             cleared = self._cleared_slot(fm, source)
@@ -724,6 +739,24 @@ class TransformEngine:
         if mapping.is_lookup:
             return {f"{catalog_bind_name(mapping.target_field)}@odata.bind": None}
         return {mapping.target_field: None}
+
+    def _external_key_payload(
+        self, mapping: "FieldMapping", source: dict
+    ) -> dict[str, str | None] | None:
+        """Write, clear or keep a national ID column mapped from ``externalKey<code>``.
+
+        Returns None for any other field. A row flattened from its whole entity
+        (``externalKeysLoaded``) carries every ID OneKey holds, so a mapped ID it
+        lacks was removed and its column is cleared; a row without the entity
+        keeps the column ({}). The value is written as sent: no transform rule.
+        """
+        field = mapping.source_field or ""
+        if not _EXTERNAL_KEY_FIELD.match(field):
+            return None
+        value = str(source.get(field) or "").strip()
+        if value:
+            return {mapping.target_field: value[: mapping.max_length] if mapping.max_length else value}
+        return {mapping.target_field: None} if source.get("externalKeysLoaded") else {}
 
     def _bound_lookup(self, mapping: "FieldMapping", source: dict) -> dict | None:
         """Bind a country or code-list lookup, or return None to keep the normal transform."""

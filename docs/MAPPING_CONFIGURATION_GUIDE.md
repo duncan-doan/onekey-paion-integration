@@ -664,6 +664,8 @@ These field names come from `flatten_hco()` in `onekey/parse.py`:
 | `address_city` | workplaceAddresses.P_1.address.villageLabel | City |
 | `address_postalCode` | workplaceAddresses.P_1.address.longPostalCode | Postal code |
 | `address_country` | workplaceAddresses.P_1.country | Country |
+| `externalKey<code>` | workplace.externalKeys[<code>].value | National ID of that type, e.g. `externalKeyE4` (FINESS). Present only when OneKey sends a value; of several numbers the lowest wins |
+| `externalKeysLoaded` | workplace.workplaceEid present | The row carries the whole workplace, so a mapped `externalKey<code>` it lacks was removed and its column is cleared |
 
 ### A.2 Flattened HCP (Individual) Fields
 
@@ -684,6 +686,8 @@ These field names come from `flatten_hcp()` in `onekey/parse.py`:
 | `statusCode` | individual.statusCode | Status (3=Valid) |
 | `workplaceEid` | activity.workplaceEid | Linked workplace ID |
 | `workplaceName` | workplace.officialName | Workplace name |
+| `externalKey<code>` | individual.externalKeys[<code>].value | National ID of that type, e.g. `externalKeyI8` (RPPS) |
+| `externalKeysLoaded` | individual.individualEid present | False on a row without the individual: its mapped IDs are left as they are |
 
 ---
 
@@ -699,6 +703,7 @@ These field names come from `flatten_hcp()` in `onekey/parse.py`:
 | `parentaccountid` | Lookup | - | No | Parent account |
 | `address1_line1` | String | 250 | No | Street address |
 | `address1_city` | String | 80 | No | City |
+| `ts_finess`, `ts_finesslegal`, `ts_siret`, `ts_cipcode` | String | 20 | No | French national IDs (OneKey E4, EF, E1, E3) |
 
 ### B.2 Contact (HCP) Key Fields
 
@@ -710,6 +715,7 @@ These field names come from `flatten_hcp()` in `onekey/parse.py`:
 | `gendercode` | Picklist | - | No | 1=Male, 2=Female |
 | `parentcustomerid` | Lookup | - | No | Company/Account |
 | `statecode` | State | - | No | 0=Active, 1=Inactive |
+| `ts_rpps` | String | 20 | No | French national HCP ID (OneKey I8) |
 
 ---
 

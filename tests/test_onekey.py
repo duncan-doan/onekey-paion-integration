@@ -27,6 +27,7 @@ from onekey import (
     search_field,
 )
 from onekey.exceptions import OneKeyAPIResponseError
+from onekey.parse import compose_hcp_result, external_key_values
 
 
 class FakeResponse:
@@ -858,6 +859,45 @@ def test_flatten_hco_reads_the_workplace_branch():
 def test_flattening_tolerates_missing_branches():
     assert flatten_hcp({})["lastName"] is None
     assert flatten_hco({})["officialName"] is None
+
+
+def _external_key(code, number, value):
+    return {f"{code},{number}": {"number": number, "typeCode": code, "typeLabel": code, "value": value}}
+
+
+def test_external_keys_flatten_to_one_value_per_type_the_lowest_number_winning():
+    keys = {
+        **_external_key("E4", 2, "750000002"),
+        **_external_key("E4", 1, " 750100125 "),
+        **_external_key("EF", 1, "750712184"),
+        **_external_key("E1", 1, ""),  # a blank ID is left out
+        "E3,1": {"value": "1234567"},  # typeCode and number read from the map key
+    }
+    assert external_key_values({"externalKeys": keys}) == {
+        "externalKeyE4": "750100125",
+        "externalKeyEF": "750712184",
+        "externalKeyE3": "1234567",
+    }
+    assert external_key_values({}) == {}
+    assert external_key_values(None) == {}
+    assert external_key_values({"externalKeys": "unexpected"}) == {}
+
+
+def test_flatten_marks_external_keys_loaded_only_with_the_entity_body():
+    workplace = flatten_hco({"codBase": "WFR", "workplace": {
+        "workplaceEid": "WFRH1", "externalKeys": _external_key("E4", 1, "750100125")}})
+    assert workplace["externalKeyE4"] == "750100125"
+    assert workplace["externalKeysLoaded"] is True
+
+    individual = flatten_hcp(compose_hcp_result({"codBase": "WFR", "individual": {
+        "individualEid": "WFRA1", "externalKeys": _external_key("I8", 1, "10001234567")}}))
+    assert individual["externalKeyI8"] == "10001234567"
+    assert individual["externalKeysLoaded"] is True
+
+    # An ACTIVITY row alone has no individual: it cannot say an RPPS was removed.
+    activity_only = flatten_hcp({"activity": {"activityEid": "WFRA101", "individualEid": "WFRA1"}})
+    assert activity_only["externalKeysLoaded"] is False
+    assert "externalKeyI8" not in activity_only
 
 
 def test_rows_keep_a_stable_column_set_with_or_without_an_address():

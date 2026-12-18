@@ -96,6 +96,34 @@ def specialty_slots(entity, slots: int = 5) -> dict:
     return out
 
 
+def external_key_values(entity) -> dict[str, str]:
+    """Flatten ``externalKeys`` (national IDs such as FINESS or RPPS) as ``externalKey<code>``.
+
+    OneKey keys each ID ``<typeCode>,<number>`` (``"E4,1"``). Of several numbers
+    for one type the lowest wins; a blank value is left out. Only France sends
+    these on UAT (2026-12): E1 SIRET, E3 CIP, E4 FINESS, EF legal FINESS, I8 RPPS.
+    """
+    keys = (entity or {}).get("externalKeys") or {}
+    if not isinstance(keys, dict):
+        return {}
+    chosen: dict[str, tuple[int, str]] = {}
+    for slot, key in keys.items():
+        if not isinstance(key, dict):
+            continue
+        slot_code, _, slot_number = str(slot).partition(",")
+        code = str(key.get("typeCode") or slot_code).strip().upper()
+        value = str(key.get("value") or "").strip()
+        if not value or not code.isalnum():
+            continue
+        try:
+            number = int(key.get("number") if key.get("number") is not None else slot_number)
+        except (TypeError, ValueError):
+            number = 1 << 30  # an unnumbered key loses to any numbered one
+        if code not in chosen or number < chosen[code][0]:
+            chosen[code] = (number, value)
+    return {f"externalKey{code}": value for code, (_, value) in chosen.items()}
+
+
 def _telephone_slots(entity, slots: int = 2) -> dict:
     """Flatten workplace/individual telephones as telephone1..N.
 
@@ -357,6 +385,10 @@ def flatten_hcp(result):
         "typeCode": individual.get("typeCode"),
         "typeLabel": individual.get("typeCorporateLabel") or individual.get("typeLabel"),
         **specialty_slots(individual),
+        **external_key_values(individual),
+        # A row without the individual (an ACTIVITY alone) cannot tell a removed
+        # national ID from one it was not sent, so the transform keeps the column.
+        "externalKeysLoaded": bool(individual.get("individualEid")),
         "statusCode": status,
         # entity_mapping.csv uses stateCode; OneKey sends statusCode
         "stateCode": individual.get("stateCode") or status,
@@ -392,6 +424,8 @@ def flatten_hco(result):
         "legalCategoryCode": first_ada_code(workplace, "CAJ"),
         "structureTypeCode": workplace.get("structureTypeCode"),
         **specialty_slots(workplace),
+        **external_key_values(workplace),
+        "externalKeysLoaded": bool(workplace.get("workplaceEid")),
         "statusCode": status,
         # entity_mapping.csv uses stateCode; OneKey workplace uses statusCode
         "stateCode": workplace.get("stateCode") or status,
