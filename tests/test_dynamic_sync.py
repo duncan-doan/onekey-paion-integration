@@ -379,6 +379,107 @@ def _delta(tmp_path, dataverse, records, codebase="WNL"):
     )
 
 
+@pytest.mark.parametrize("base,language,preference,link,option", [
+    ("WIT", "it", 1040, "GRU", 126870052),
+    ("WES", "es", 3082, "GHP", 126870055),
+    ("WFR", "fr", 1036, "GHT", 126870070),
+])
+def test_full_sync_maps_country_language_and_local_affiliations(tmp_path, base, language, preference, link, option):
+    site, group, person = base + "H1", base + "H2", base + "I1"
+    relation = {"typeCode": "workplaceToWorkplaceLink", "onekeyEid": group,
+                "linkCode": link, "isParent": True}
+    individual = _individual(person, "Sample")
+    individual["individual"]["preferredLanguageEID"] = language
+    records = [
+        {"entityType": "WORKPLACE", "codBase": base,
+         "workplace": {"workplaceEid": site, "officialName": "Site", "relations": [relation]}},
+        {"entityType": "WORKPLACE", "codBase": base,
+         "workplace": {"workplaceEid": group, "officialName": "Group", "structureTypeCode": "GOR"}},
+        individual, _activity(base + "A1", person, site),
+    ]
+    dataverse = KnownDataverse()
+    engine, _ = _engine(tmp_path, dataverse, records)
+    result = engine.sync_full([base], sync_picklists=False)
+
+    assert result["success"] and result["picklist_gaps"] == 0
+    contact = dataverse.contacts()[person]
+    assert contact["ts_preferredlanguage"] == preference
+    # GRU, GHP and GHT are affiliations. Only HIE can supply a group parent.
+    assert contact["ts_Hospital@odata.bind"] is None
+    assert contact["ts_HospitalGroup@odata.bind"] is None
+    assert dataverse.records["accounts", group]["ts_hierarchylevel"] is None
+    edge = dataverse.records["ts_affiliations", f"{site} - {group} - {link}"]
+    assert edge["ts_linktype"] == option
+    for record in dataverse.records.values():
+        assert record["ts_Country@odata.bind"] == f"/ts_countries(ts_onekeycode='{base}')"
+
+
+def test_french_full_sync_keeps_site_and_legal_ids_distinct_and_joins_rpps(tmp_path):
+    site = {
+        "workplaceEid": "WFRH1", "officialName": "Site", "typeLabel": "Clinique",
+        "structureTypeCode": "UNI",
+        "externalKeys": {"E4,1": {"value": "010000001"}, "EF,1": {"value": "010000002"},
+                         "E1,1": {"value": "01234567800001"}, "E3,1": {"value": "0123456"}},
+    }
+    person = _individual("WFRI1", "Sample")
+    person["individual"].update(typeLabel="Médecin", externalKeys={"I8,1": {"value": "01234567890"}})
+    activity = _activity("WFRA1", "WFRI1", "WFRH1")
+    activity["activity"]["workingStatusCode"] = "X"
+    dataverse = KnownDataverse()
+    engine, onekey = _engine(tmp_path, dataverse, [
+        activity, person, {"entityType": "WORKPLACE", "codBase": "WFR", "workplace": site},
+    ])
+    result = engine.sync_full(["WFR"], sync_picklists=False)
+
+    assert result["success"] and onekey.walks == 1
+    account = dataverse.records["accounts", "WFRH1"]
+    assert account["ts_finess"] == "010000001"
+    assert account["ts_finesslegal"] == "010000002"
+    assert account["ts_siret"] == "01234567800001"
+    assert account["ts_cipcode"] == "0123456"
+    assert account["ts_structuretype"] == 126870013
+    assert "Clinique" in account["description"]
+    contact = dataverse.contacts()["WFRI1"]
+    assert contact["ts_rpps"] == "01234567890"
+    assert contact["jobtitle"] == "Médecin"
+    assert dataverse.records["ts_affiliations", "WFRA1"]["ts_workingstatus"] == 126870008
+
+
+def test_french_delta_only_changes_rpps_for_an_individual_in_the_window(tmp_path):
+    dataverse = KnownDataverse(contacts={"WFRI1", "WFRI2", "WFRI3"}, accounts={"WFRH1"})
+    changed = _individual("WFRI1", "Changed")
+    changed["individual"]["externalKeys"] = {"I8,1": {"value": "01234567890"}}
+    result = _delta(tmp_path, dataverse, [
+        changed, _individual("WFRI2", "Removed"), _activity("WFRA3", "WFRI3", "WFRH1"),
+    ], codebase="WFR")
+
+    assert result["success"]
+    contacts = dataverse.contacts()
+    assert contacts["WFRI1"]["ts_rpps"] == "01234567890"
+    assert contacts["WFRI2"]["ts_rpps"] is None
+    assert PARENT in contacts["WFRI3"]
+    assert "ts_rpps" not in contacts["WFRI3"]
+
+
+def test_french_ids_stay_with_their_contacts_across_bulk_batches(tmp_path):
+    records = [{"entityType": "WORKPLACE", "codBase": "WFR",
+                "workplace": {"workplaceEid": "WFRH1", "officialName": "Site"}}]
+    expected = {f"WFRI{i}": f"{i:011d}" for i in range(1, 202)}
+    for eid, rpps in expected.items():
+        person = _individual(eid, "Sample")
+        person["individual"]["externalKeys"] = {"I8,1": {"value": rpps}}
+        records.extend([person, _activity(eid + "01", eid, "WFRH1")])
+
+    dataverse = KnownDataverse()
+    engine, onekey = _engine(tmp_path, dataverse, records)
+    engine.bulk_batch_size = 100
+    result = engine.sync_full(["WFR"], sync_picklists=False, sync_activity_affiliations=False)
+
+    assert result["success"] and onekey.walks == 1
+    assert [len(keys) for table, keys in dataverse.upserts if table == "contacts"] == [100, 100, 1]
+    assert {eid: row["ts_rpps"] for eid, row in dataverse.contacts().items()} == expected
+
+
 def test_a_delta_updates_a_contact_whose_workplace_did_not_change(tmp_path):
     # The UAT test of 16 Oct: a last name changed, so OneKey sent the
     # individual and its main activity but not the activity's workplace.
@@ -1983,3 +2084,51 @@ def test_a_numeric_status_code_has_a_substatus(tmp_path):
         {"workplaceEid": "WUKH1", "officialName": "One", "stateCode": "3", "codBase": "WUK"}
     )
     assert str(payload["ts_substatus"]) == "126870001"
+
+
+def test_activity_only_delta_cannot_move_a_retired_contact(tmp_path):
+    db = KnownDataverse(contacts={"WFRI1"}, accounts={"WFRH1"})
+    db.rows["contacts"]["WFRI1"].update(statecode=1, ts_substatus=OUT_OF_CONTRACT)
+    engine, _ = _engine(tmp_path, db, [_activity("WFRA1", "WFRI1", "WFRH1")])
+    result = engine.sync_delta(["WFR"], *DELTA_WINDOW, sync_picklists=False)
+    assert result["success"]
+    assert result["activity_affiliations"]["processed"] == 0
+    assert "WFRI1" not in db.contacts()
+
+
+def test_contract_cleanup_matches_the_same_keys_as_bulk_upsert(tmp_path):
+    db = ContractDataverse(accounts=[
+        {"accountid": "a", "ts_externalid": "WUKh1 ", "statecode": 1, "ts_substatus": ONEKEY_INACTIVE}
+    ])
+    engine, _ = _engine(tmp_path, db)
+    engine._retire_out_of_contract("WUK", _contract_packets())
+    assert db.batches == []
+
+
+def test_single_row_lookup_fallback_escapes_keys_and_checks_retirement(tmp_path):
+    class SingleLookup(BulkDataverse):
+        find_many_by_field = None
+
+        def find_one(self, entity_set, filter, select):
+            assert "WUK''1" in filter
+            assert {"ts_substatus", "statecode"}.issubset(select)
+            return {"contactid": "c", "accountid": "a", "statecode": 1, "ts_substatus": OUT_OF_CONTRACT}
+
+    engine, _ = _engine(tmp_path, SingleLookup())
+    assert engine._eligible_contacts(["WUK'1"]) == set()
+    assert engine._eligible_accounts(["WUK'1"]) == set()
+
+
+def test_workplace_change_skips_retired_contacts_during_placement_refresh(tmp_path):
+    class Cascade(KnownDataverse):
+        def retrieve_multiple(self, entity_set, **kwargs):
+            if entity_set == "contacts":
+                assert "ts_substatus" in kwargs["select"]
+                return [{"ts_externalid": "WUKI1", "_ts_department_value": "account-wukh1",
+                         "statecode": 1, "ts_substatus": OUT_OF_CONTRACT}]
+            return []
+
+    db = Cascade(accounts={"WUKH1"})
+    engine, _ = _engine(tmp_path, db)
+    engine._refresh_contact_placement({}, {"WUKH1"}, set())
+    assert not db.contacts()

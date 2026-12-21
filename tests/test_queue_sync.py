@@ -524,3 +524,21 @@ def test_a_message_with_a_bad_date_or_territory_is_rejected_at_once(fields):
     # Caught when the message is read, not after five failed deliveries.
     with pytest.raises(QueueMessageError):
         SyncQueueMessage(**fields)
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("2026-12-18", "2026-12-18T23:59:59Z"),
+    ("2026-12-18 15:00:00+07:00", "2026-12-18T08:00:00Z"),
+    ("2026-12-18T23:15:00-05:00", "2026-12-19T04:15:00Z"),
+])
+def test_delta_end_normalizes_before_dispatch(value, expected):
+    item = SyncQueueMessage.decode({"mode": "delta", "codebase": "WFR", "date_to": value})
+    assert item.date_to == expected
+    assert SyncQueueMessage.decode(item.encode()).date_to == expected
+
+
+@pytest.mark.parametrize("field", ["date_to", "enqueued_at"])
+@pytest.mark.parametrize("value", [20261218, True, "2026-12-18X10:00", "2026-02-30", "0001-01-01T00:00+01:00"])
+def test_invalid_queue_timestamp_is_rejected(field, value):
+    with pytest.raises(QueueMessageError):
+        SyncQueueMessage.decode({"mode": "delta", "codebase": "WFR", field: value})

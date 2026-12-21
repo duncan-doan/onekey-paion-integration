@@ -9,6 +9,10 @@ normally wants, leaving the raw payload untouched for anything else.
 
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 def _rank(key, value):
     """Read a rank from the entry or its compound map key."""
@@ -96,32 +100,58 @@ def specialty_slots(entity, slots: int = 5) -> dict:
     return out
 
 
-def external_key_values(entity) -> dict[str, str]:
-    """Flatten ``externalKeys`` (national IDs such as FINESS or RPPS) as ``externalKey<code>``.
-
-    OneKey keys each ID ``<typeCode>,<number>`` (``"E4,1"``). Of several numbers
-    for one type the lowest wins; a blank value is left out. Only France sends
-    these on UAT (2026-12): E1 SIRET, E3 CIP, E4 FINESS, EF legal FINESS, I8 RPPS.
-    """
-    keys = (entity or {}).get("externalKeys") or {}
+def _read_external_keys(entity: dict) -> tuple[dict[str, str], bool]:
+    """Keep the lowest numbered nonblank value. A malformed map cannot prove removals."""
+    keys = entity.get("externalKeys", {})
     if not isinstance(keys, dict):
-        return {}
+        return {}, False
+    valid = True
     chosen: dict[str, tuple[int, str]] = {}
     for slot, key in keys.items():
         if not isinstance(key, dict):
+            valid = False
             continue
         slot_code, _, slot_number = str(slot).partition(",")
-        code = str(key.get("typeCode") or slot_code).strip().upper()
-        value = str(key.get("value") or "").strip()
-        if not value or not code.isalnum():
+        code = key.get("typeCode") or slot_code
+        value = key.get("value")
+        if not isinstance(code, str) or not isinstance(value, str):
+            valid = False
             continue
-        try:
-            number = int(key.get("number") if key.get("number") is not None else slot_number)
-        except (TypeError, ValueError):
-            number = 1 << 30  # an unnumbered key loses to any numbered one
+        code = code.strip().upper()
+        if not code.isascii() or not code.isalnum() or code != slot_code.strip().upper():
+            valid = False
+            continue
+        value = value.strip()
+        if not value:
+            valid = False
+            continue
+        number = key.get("number")
+        rank = str(slot_number if number is None else number)
+        if (not rank.isascii() or not rank.isdigit() or len(rank) > 9
+                or (slot_number and rank != slot_number)):
+            valid = False
+            continue
+        number = int(rank)
         if code not in chosen or number < chosen[code][0]:
             chosen[code] = (number, value)
-    return {f"externalKey{code}": value for code, (_, value) in chosen.items()}
+    return {f"externalKey{code}": value for code, (_, value) in chosen.items()}, valid
+
+
+def external_key_values(entity: dict | None) -> dict[str, str]:
+    """Flatten OneKey externalKeys by type, keeping valid siblings of malformed entries."""
+    return _read_external_keys(entity or {})[0]
+
+
+def _external_fields(entity: dict, eid: str | None, authoritative: bool) -> dict[str, str | bool]:
+    values, valid = _read_external_keys(entity)
+    if not valid:
+        logger.warning("Malformed externalKeys for %s, preserving missing identifiers", eid)
+    # Even a by-ID response can be an ID-only stub. Search summaries never prove deletion.
+    has_detail = any(entity.get(field) for field in (
+        "lastName", "officialName", "usualName", "stateCode", "statusCode",
+    )) or "externalKeys" in entity
+    complete = bool(eid and authoritative and has_detail)
+    return {**values, "externalKeysLoaded": complete and valid, "externalKeysPartial": not complete}
 
 
 def _telephone_slots(entity, slots: int = 2) -> dict:
@@ -356,7 +386,7 @@ def compose_hcp_result(individual_record=None, activity_record=None, workplace_r
     }
 
 
-def flatten_hcp(result):
+def flatten_hcp(result, *, authoritative: bool = False):
     """Flatten one ACTIVITY result into a healthcare-professional row.
 
     An activity ties an individual to a workplace, so the row carries the
@@ -365,7 +395,8 @@ def flatten_hcp(result):
     ``activityEid``.
 
     Population ACTIVITY rows may omit nested ``individual`` / ``workplace``;
-    EIDs then fall back to fields on ``activity``.
+    EIDs then fall back to fields on ``activity``. Only pass ``authoritative=True``
+    for population records and verified full detail, never search summaries.
     """
     individual = result.get("individual") or {}
     activity = result.get("activity") or {}
@@ -385,10 +416,7 @@ def flatten_hcp(result):
         "typeCode": individual.get("typeCode"),
         "typeLabel": individual.get("typeCorporateLabel") or individual.get("typeLabel"),
         **specialty_slots(individual),
-        **external_key_values(individual),
-        # A row without the individual (an ACTIVITY alone) cannot tell a removed
-        # national ID from one it was not sent, so the transform keeps the column.
-        "externalKeysLoaded": bool(individual.get("individualEid")),
+        **_external_fields(individual, individual.get("individualEid"), authoritative),
         "statusCode": status,
         # entity_mapping.csv uses stateCode; OneKey sends statusCode
         "stateCode": individual.get("stateCode") or status,
@@ -408,8 +436,8 @@ def flatten_hcp(result):
     }
 
 
-def flatten_hco(result):
-    """Flatten one WORKPLACE result into a healthcare-organisation row."""
+def flatten_hco(result, *, authoritative: bool = False):
+    """Flatten a workplace. Set authoritative only for population or verified full detail."""
     workplace = result.get("workplace") or result
     status = workplace.get("statusCode")
 
@@ -424,8 +452,7 @@ def flatten_hco(result):
         "legalCategoryCode": first_ada_code(workplace, "CAJ"),
         "structureTypeCode": workplace.get("structureTypeCode"),
         **specialty_slots(workplace),
-        **external_key_values(workplace),
-        "externalKeysLoaded": bool(workplace.get("workplaceEid")),
+        **_external_fields(workplace, workplace.get("workplaceEid"), authoritative),
         "statusCode": status,
         # entity_mapping.csv uses stateCode; OneKey workplace uses statusCode
         "stateCode": workplace.get("stateCode") or status,

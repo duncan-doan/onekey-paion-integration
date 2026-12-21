@@ -65,6 +65,7 @@ from integration.job_trace import (
     parse_utc,
     part_marker,
     run_marker,
+    window_timestamp,
 )
 from integration.retry_sync import resolve_pending_for_ids, retry_pending_failures
 
@@ -210,11 +211,11 @@ def delta_window(
     """
     now = datetime.now(timezone.utc)
     if date_to:
-        iso_to = date_to if "T" in date_to else f"{date_to}T23:59:59Z"
+        iso_to = window_timestamp(date_to, end_of_day=True)
     else:
         iso_to = _iso(now)
     if date_from:
-        return (date_from if "T" in date_from else f"{date_from}T00:00:00Z"), iso_to
+        return window_timestamp(date_from), iso_to
 
     started = last_window_start(dataverse, codebases)
     if started:
@@ -644,17 +645,16 @@ def delta_from_setting(date_to: str | None = None) -> str | None:
     raw = os.environ.get(DELTA_FROM_SETTING, "").strip()
     if not raw:
         return None
-    value = raw if "T" in raw else f"{raw}T00:00:00Z"
-    start = parse_utc(value)
-    if start is None:
+    try:
+        start = parse_utc(window_timestamp(raw))
+    except ValueError:
         logger.error(
             "%s=%r is not a date (use 2026-08-01 or 2026-08-01T00:00:00Z); ignored",
             DELTA_FROM_SETTING,
             raw,
         )
         return None
-    end = parse_utc(date_to if not date_to or "T" in date_to else f"{date_to}T23:59:59Z")
-    end = end or datetime.now(timezone.utc)
+    end = parse_utc(window_timestamp(date_to, end_of_day=True)) if date_to else datetime.now(timezone.utc)
     if start >= end:
         logger.error(
             "%s=%s is not before the window end %s; ignored",

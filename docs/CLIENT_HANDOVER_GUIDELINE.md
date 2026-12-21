@@ -260,9 +260,13 @@ National IDs come from the workplace's `externalKeys`. Only France sends them on
 | E1 | SIRET (business register: SIREN plus site number) | `ts_siret` | HCO-031 |
 | E3 | CIP code (OneKey label "CIP pharmacie") | `ts_cipcode` | HCO-032 |
 
-Each is written as OneKey sends it (text, at most 20 characters). An ID that OneKey no longer sends is
-cleared, so the sync owns these columns. Other countries send no IDs and keep the columns empty. On UAT,
-77% of French establishments (ETA) and 93% of legal entities (JUR) carry a FINESS, and 3,621 workplaces
+Only WFR writes these fields. The sync keeps leading zeros. SIRET must contain 14 digits. Until
+production formats are confirmed, both FINESS fields and CIP accept 1–20 ASCII letters or digits.
+The sync skips invalid values and logs a warning without the identifier value. It still writes other
+valid identifiers on that record. Only a complete workplace with a readable set of keys can clear a
+missing ID. Search summaries and ID-only records leave stored identifiers unchanged.
+
+On UAT, 77% of French establishments (ETA) and 93% of legal entities (JUR) carry a FINESS, and 3,621 workplaces
 carry a legal FINESS (1,991 distinct).
 
 #### Phase 2 — Addresses
@@ -312,8 +316,8 @@ a hospital. The sync no longer writes
 workplace is outside the contracted set for this extract is skipped.
 
 The individual's RPPS (OneKey `externalKeys` I8, France only; 11 digits) is written to `contact.ts_rpps`
-(mapping row HCP-021) and cleared when OneKey no longer sends it. A row built without the individual
-record leaves the column as it is. On UAT, 92% of French individuals have one: doctors and pharmacists
+(mapping row HCP-021). Only a complete individual record with a readable set of keys can clear a
+missing RPPS. Invalid values and activity-only updates preserve the stored RPPS. On UAT, 92% of French individuals have one: doctors and pharmacists
 96%, nurses 38%.
 
 The same resolved lookup chain sets `account.ts_hierarchylevel`: an Account referenced by
@@ -401,11 +405,18 @@ python scripts/run_dynamic_sync.py --codbase WDE --max-records 100
 python scripts/run_dynamic_sync.py --delta --codbase WDE --date-from 2026-10-01 --date-to 2026-10-02
 ```
 
-`--validate-only` checks the CSV and the Dataverse connection and writes nothing. `--dry-run` walks
-the transform without upserting. A `--delta` without `--date-from` starts where the scheduled delta
-would (section 3.6), at the earliest of the countries given; a dry run without it reads from
-yesterday. Like the scheduled runs, a successful run resolves the pending failures it fixed (section 4.4). Scheduled production loads are the Azure jobs in section 3, not these
-commands.
+`run_dynamic_sync.py --validate-only` checks local CSV configuration. Its `--dry-run` mode reads
+OneKey and uses a mock Dataverse client. To check the live schema, verify the target columns in
+Dataverse before rollout.
+
+Both `run_dynamic_sync.py` and `run_scheduled_sync.py` accept `--codbase WIT,WES,WFR`. They run
+one country at a time, with separate job records and delta windows. A failure in one country leaves
+the others free to run. The command returns a nonzero exit code if any country fails. Each successful
+run resolves the pending failures it fixed (section 4.4).
+
+For a manual delta without `--date-from`, the dynamic CLI reads each country's own job history
+(section 3.6). It starts yesterday in a dry run or when there is no covering job. The scheduled
+CLI can promote a country with no covering job to a full sync. Earlier combined jobs remain unchanged.
 
 ## 2. Dynamic mapping
 
@@ -562,14 +573,14 @@ Example: write OneKey fax number to a custom column `ts_fax` on `account`.
 Use the logical name, not the display name. `ts_fax` is the logical name. A display name such as "Fax" is
 not accepted by the Web API.
 
-A national ID needs no flatten change. Every `externalKeys` entry is already flattened as
-`externalKey<type code>`, e.g. `externalKeyE4`. To map another type, add a row with that source field, as
-HCO-029 to HCO-032 and HCP-021 do. When OneKey stops sending that ID, the column is cleared.
+For another national ID, map `externalKey<type code>` as in HCO-029 through HCO-032 and HCP-021.
+Set `applicable_codebases` in `entity_mapping.csv` to the countries that own it. Separate codes with
+`|` and leave the cell blank for all countries. Add an `identifier` rule in `field_constraints.csv`.
 
-Account and contact are required tables. A mapped column that is missing in an environment stops every
-sync there at validation. Create the column in test and prod (for example by importing the solution)
-before deploying its mapping row. Then run one full sync per affected country: a delta fills only the
-records that changed.
+A missing account or contact column stops validation for the countries that use that mapping.
+Before the first WFR sync, provision the four account columns in section 1 and `contact.ts_rpps`
+as text with a capacity of 20 characters in each target environment. Run one full WFR sync after
+deployment to populate existing records. A delta fills only records that changed.
 
 For a choice column, add `value_mapping.csv` rows and a `picklist_targets.csv` row, and set the
 transform to `decode:` plus that mapping type. For a lookup to an existing reference table, set `is_lookup`
@@ -948,12 +959,18 @@ hierarchy, HCO affiliations, contacts, then HCP affiliations.
         └─ failed, 5 attempts ─────▶ Ignored
 ```
 
-The retry reads the current OneKey record by id and sends it through the normal mapping. It does not reuse
-the payload from the night it failed. OneKey answers a search by individual only for the US, so a
-contact is read through its activities. As in the full sync, the main active one at a workplace whose
-account exists and was not retired places it; a person with none is written without placement, and is
-only updated, never created, when no activity is at such a workplace. The privacy-law flag comes from the
-embedded individual. A retry job is written to `ts_integrationjob` with a link back to the
+Contact retries search contracted activities and check workplace membership in batches. A truncated
+search gets one larger request, up to 1,000 results. If the list is still incomplete, the contact stays
+pending until the retry limit. The full activity detail must match the activity, individual and
+workplace IDs and include the person's surname. A retired contact stays retired. The privacy flag
+comes from the embedded individual when available.
+
+An active activity at a known, contracted workplace sets the placement. Without such an activity
+the retry leaves placement unchanged. When no activity is at a contracted workplace it can only
+update an existing contact. A retry needs confirmation of the contact write before it can resolve
+the failure.
+
+A retry job is written to `ts_integrationjob` with a link back to the
 parent job (`ts_retryofjob`) and "Retry" in its name (`WUK Retry Full …`), so it is recognised even when
 the parent could not be looked up. That job is not used as a delta watermark, because it only replays
 listed ids. A row that fails again is an outcome, not a failed run: only an error that stops a step

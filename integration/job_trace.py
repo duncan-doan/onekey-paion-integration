@@ -204,6 +204,22 @@ def parse_utc(value: object) -> datetime | None:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
+def window_timestamp(value: str, *, end_of_day: bool = False) -> str:
+    """Normalize an input date or timestamp to UTC before sending it to OneKey."""
+    text = value.strip() if isinstance(value, str) else ""
+    if len(text) < 10 or text[4] != "-" or text[7] != "-" or (len(text) > 10 and text[10] not in "T "):
+        raise ValueError("Expected YYYY-MM-DD or an ISO timestamp")
+    moment = parse_utc(text)
+    if moment is None:
+        raise ValueError("Invalid ISO date or timestamp")
+    if end_of_day and len(text) == 10:
+        moment = moment.replace(hour=23, minute=59, second=59)
+    try:
+        return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    except OverflowError as exc:
+        raise ValueError("Timestamp outside UTC range") from exc
+
+
 def as_dataverse_datetime(value: str | None) -> str | None:
     """An ISO date or date-time as UTC ``YYYY-MM-DDTHH:MM:SSZ``, or None.
 

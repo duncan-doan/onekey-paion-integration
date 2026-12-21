@@ -46,7 +46,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from integration.job_trace import parse_utc
+from integration.job_trace import parse_utc, window_timestamp
 
 
 logger = logging.getLogger(__name__)
@@ -142,9 +142,14 @@ class SyncQueueMessage:
             raise QueueMessageError(f"codebase must be a OneKey territory such as WUK, not {self.codebase!r}")
         if mode != "delta" and self.date_to is not None:
             raise QueueMessageError("date_to is only valid for delta work")
-        if self.date_to is not None and parse_utc(self.date_to) is None:
-            # Caught here, not on every delivery until Azure poisons it.
-            raise QueueMessageError(f"date_to must be an ISO date or date-time, not {self.date_to!r}")
+        for field in ("date_to", "enqueued_at"):
+            value = getattr(self, field)
+            if value is not None:
+                try:
+                    normalized = window_timestamp(value, end_of_day=field == "date_to")
+                except ValueError as exc:
+                    raise QueueMessageError(f"Invalid {field}: {exc}") from exc
+                object.__setattr__(self, field, normalized)
         if self.retry_limit < 0:
             raise QueueMessageError("retry_limit cannot be negative")
         if not isinstance(self.choices, bool):
@@ -153,8 +158,6 @@ class SyncQueueMessage:
             isinstance(self.run_id, str) and _RUN_ID.match(self.run_id)
         ):
             raise QueueMessageError(f"Invalid run_id: {self.run_id!r}")
-        if self.enqueued_at is not None and parse_utc(self.enqueued_at) is None:
-            raise QueueMessageError(f"Invalid enqueued_at: {self.enqueued_at!r}")
         if isinstance(self.part, bool) or not isinstance(self.part, int) or self.part < 1:
             raise QueueMessageError(f"Invalid part: {self.part!r}")
         object.__setattr__(self, "mode", mode)

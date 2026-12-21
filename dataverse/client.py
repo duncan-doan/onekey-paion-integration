@@ -146,7 +146,7 @@ def _duplicate_key(exc: DataverseHTTPError) -> bool:
     return any(code in text for code in _DUPLICATE_KEY_CODES)
 
 
-def _fold(value: object) -> str:
+def normalize_key(value: object) -> str:
     """A key as Dataverse compares text: case and surrounding spaces ignored."""
     return str(value).strip().casefold()
 
@@ -809,7 +809,7 @@ class DataverseClient:
         # Dataverse matches text ignoring case and trailing spaces; key each row
         # by the value asked for, so "WUKH1" finds a stored "wukh1" and is not
         # created a second time.
-        requested = {_fold(value): value for value in unique}
+        requested = {normalize_key(value): value for value in unique}
         found = {}
         for filter_expr in _filter_chunks(match_field, unique, chunk_size):
             # No $top: a value already stored twice would take a second slot
@@ -821,7 +821,7 @@ class DataverseClient:
             for row in rows:
                 match_value = row.get(match_field)
                 if match_value is not None:
-                    found[requested.get(_fold(match_value), str(match_value))] = row
+                    found[requested.get(normalize_key(match_value), str(match_value))] = row
         return found
 
     def create_multiple(self, entity_set, records, logical_name=None):

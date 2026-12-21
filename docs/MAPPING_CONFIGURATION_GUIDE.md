@@ -183,6 +183,7 @@ This is the **main mapping file** that defines how each OneKey field maps to a D
 | `transform_rule` | How to transform value | `direct`, `map:M=1\|F=2` |
 | `default_value` | Fallback if empty | `Unknown` |
 | `notes` | Documentation | Free text |
+| `applicable_codebases` | Countries that use the field. A blank cell includes all countries. Separate multiple codes with a pipe. | `WFR`, `WIT\|WES` |
 
 ### 4.2 Mapping ID Naming Convention
 
@@ -453,7 +454,7 @@ This file defines **validation rules** for Dataverse fields.
 | `platform` | Always `Dataverse` | `Dataverse` |
 | `entity` | Table name | `contact`, `account` |
 | `field` | Column name | `lastname`, `name` |
-| `constraint_type` | Type of constraint | `max_length`, `required` |
+| `constraint_type` | Type of constraint | `max_length`, `required`, `identifier` |
 | `constraint_value` | Constraint value | `50`, `true` |
 | `error_action` | What to do on violation | `truncate`, `error`, `warn` |
 | `notes` | Additional context | Free text |
@@ -464,7 +465,17 @@ This file defines **validation rules** for Dataverse fields.
 |------|-------------|----------------|
 | `max_length` | Maximum string length | `truncate`, `error` |
 | `required` | Must have value | `error` |
-| `pattern` | Regex pattern (future) | `error`, `warn` |
+| `identifier` | Text with ASCII letters and digits (`alphanumeric`) or an exact digit count such as `digits:11` | `warn` and preserve the existing value |
+
+For WFR, FINESS and CIP accept 1–20 letters or digits pending format confirmation. SIRET needs 14
+digits and RPPS needs 11. Keep identifiers as text to preserve leading zeros. The transform never
+truncates them. A partial source leaves identifiers untouched. A malformed collection can supply valid
+values for other fields but cannot establish that a missing identifier was removed.
+
+The configuration check rejects duplicate mapping IDs, ambiguous targets, repeated source codes,
+conflicting labels for the same option, unknown country scopes and invalid constraints. Shared option
+numbers with matching labels are allowed. Set each country scope using codes from `value_mapping.csv`.
+The schema check includes only the fields mapped for at least one country in the run.
 
 ### 7.3 Current Key Constraints
 
@@ -665,7 +676,7 @@ These field names come from `flatten_hco()` in `onekey/parse.py`:
 | `address_postalCode` | workplaceAddresses.P_1.address.longPostalCode | Postal code |
 | `address_country` | workplaceAddresses.P_1.country | Country |
 | `externalKey<code>` | workplace.externalKeys[<code>].value | National ID of that type, e.g. `externalKeyE4` (FINESS). Present only when OneKey sends a value; of several numbers the lowest wins |
-| `externalKeysLoaded` | workplace.workplaceEid present | The row carries the whole workplace, so a mapped `externalKey<code>` it lacks was removed and its column is cleared |
+| `externalKeysLoaded` | Complete workplace detail and readable keys | A missing ID can clear its mapped column only when this flag is true |
 
 ### A.2 Flattened HCP (Individual) Fields
 
@@ -687,7 +698,7 @@ These field names come from `flatten_hcp()` in `onekey/parse.py`:
 | `workplaceEid` | activity.workplaceEid | Linked workplace ID |
 | `workplaceName` | workplace.officialName | Workplace name |
 | `externalKey<code>` | individual.externalKeys[<code>].value | National ID of that type, e.g. `externalKeyI8` (RPPS) |
-| `externalKeysLoaded` | individual.individualEid present | False on a row without the individual: its mapped IDs are left as they are |
+| `externalKeysLoaded` | Complete individual detail and readable keys | A missing ID can clear its mapped column only when this flag is true |
 
 ---
 

@@ -883,14 +883,29 @@ def test_external_keys_flatten_to_one_value_per_type_the_lowest_number_winning()
     assert external_key_values({"externalKeys": "unexpected"}) == {}
 
 
+def test_external_keys_rank_numerically_and_ignore_malformed_siblings():
+    keys = {
+        "e4,10": {"value": "010000010"},
+        "E4,2": {"value": " 010000002 "},
+        "E4,1": {"value": " "},
+        "EF,?": {"number": "unknown", "value": "010000099"},
+        "EF,3": {"value": "010000003"},
+        "E1,1": None,
+        "bad-code,1": {"value": "ignored"},
+    }
+    expected = {"externalKeyE4": "010000002", "externalKeyEF": "010000003"}
+    assert external_key_values({"externalKeys": keys}) == expected
+    assert external_key_values({"externalKeys": dict(reversed(keys.items()))}) == expected
+
+
 def test_flatten_marks_external_keys_loaded_only_with_the_entity_body():
     workplace = flatten_hco({"codBase": "WFR", "workplace": {
-        "workplaceEid": "WFRH1", "externalKeys": _external_key("E4", 1, "750100125")}})
+        "workplaceEid": "WFRH1", "externalKeys": _external_key("E4", 1, "750100125")}}, authoritative=True)
     assert workplace["externalKeyE4"] == "750100125"
     assert workplace["externalKeysLoaded"] is True
 
     individual = flatten_hcp(compose_hcp_result({"codBase": "WFR", "individual": {
-        "individualEid": "WFRA1", "externalKeys": _external_key("I8", 1, "10001234567")}}))
+        "individualEid": "WFRA1", "externalKeys": _external_key("I8", 1, "10001234567")}}), authoritative=True)
     assert individual["externalKeyI8"] == "10001234567"
     assert individual["externalKeysLoaded"] is True
 
@@ -1072,3 +1087,55 @@ def test_from_env_reaches_production_as_prod(monkeypatch):
     monkeypatch.setenv("ONEKEY_ENV", "prd")
     with pytest.raises(OneKeyConfigError, match="prod, qa, uat"):
         OneKeyConfig.from_env()
+
+
+@pytest.mark.parametrize("total,next_size", [(3, 3), (None, 4)])
+def test_complete_search_repeats_a_full_page_and_preserves_contract_scope(total, next_size):
+    matches = [{"activity": {"activityEid": f"WUKA{i}"}} for i in range(3)]
+    session = make_session([
+        FakeResponse(200, search_payload(matches[:2], totalNumberOfResults=total)),
+        FakeResponse(200, search_payload(matches, totalNumberOfResults=3)),
+    ])
+    result = OneKeyClient(session).search(
+        ACTIVITY, [search_field("activity.individualEid", "WUKI1")], cod_base="WUK",
+        result_size=2, is_in_contract=True, require_complete=True,
+    )
+    assert result == matches
+    first, second = [call["json"] for call in session._session.calls]
+    assert first["resultSize"] == 2
+    assert second == {**first, "resultSize": next_size}
+
+
+@pytest.mark.parametrize("total,requests", [(3, 2), (1001, 1)])
+def test_complete_search_rejects_persistently_truncated_results(total, requests):
+    response = FakeResponse(200, search_payload([{}, {}], totalNumberOfResults=total))
+    session = make_session([response] * requests)
+    with pytest.raises(OneKeyAPIResponseError) as error:
+        OneKeyClient(session).search(
+            ACTIVITY, [search_field("activity.individualEid", "WUKI1")],
+            cod_base="WUK", result_size=2, require_complete=True,
+        )
+    assert error.value.status == "TRUNCATED"
+    assert len(session._session.calls) == requests
+
+
+def test_search_does_not_forget_a_reported_total_if_the_next_response_omits_it():
+    session = make_session([
+        FakeResponse(200, search_payload([{}, {}], totalNumberOfResults=3)),
+        FakeResponse(200, search_payload([{}, {}])),
+    ])
+    with pytest.raises(OneKeyAPIResponseError, match="incomplete"):
+        OneKeyClient(session).search(
+            ACTIVITY, [search_field("activity.individualEid", "WUKI1")],
+            cod_base="WUK", result_size=2, require_complete=True,
+        )
+
+
+@pytest.mark.parametrize("total", ["invalid", "3"])
+def test_ordinary_search_can_return_partial_matches_but_complete_search_checks_the_total(total):
+    response = FakeResponse(200, search_payload({"one": {"id": 1}}, totalNumberOfResults=total))
+    client = OneKeyClient(make_session([response] * 3))
+    criteria = [search_field("activity.individualEid", "WUKI1")]
+    assert client.search(ACTIVITY, criteria, cod_base="WUK") == [{"id": 1}]
+    with pytest.raises(OneKeyAPIResponseError, match="incomplete"):
+        client.search(ACTIVITY, criteria, cod_base="WUK", require_complete=True)

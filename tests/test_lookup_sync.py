@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from dataverse.exceptions import DataverseHTTPError
 from integration import lookup_sync
 from integration.dynamic_mapping import LookupTableMapping, load_mapping_config
@@ -89,17 +91,23 @@ def test_wde_row_stores_german_label_and_country_key():
     assert row["ts_codbase"] == "WDE"
 
 
-def test_wde_sync_requests_german():
+@pytest.mark.parametrize("base,language,label", [
+    ("WDE", "de", "Abteilung"),
+    ("WIT", "it", "Reparto"),
+    ("WES", "es", "Departamento"),
+    ("WFR", "fr", "Service"),
+])
+def test_lookup_sync_requests_the_local_language(base, language, label):
     class FakeOneKey:
         def get_code_list(self, cod_base, list_external_id, iso_language="en"):
-            assert cod_base == "WDE"
+            assert cod_base == base
             assert list_external_id == "TET"
-            assert iso_language == "de"
+            assert iso_language == language
             return [
                 {
                     "externalId": "ABT",
                     "longLabel": "Department",
-                    "longLocalizedLabel": "Abteilung",
+                    "longLocalizedLabel": label,
                 }
             ]
 
@@ -107,7 +115,7 @@ def test_wde_sync_requests_german():
         None,
         FakeOneKey(),
         load_mapping_config(),
-        ["WDE"],
+        [base],
         dry_run=True,
         tables=["LK-TET"],
     )

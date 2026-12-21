@@ -30,10 +30,10 @@
 | `managerWorkplaceEid` | → | `parentaccountid` | lookup |
 | main-activity Contact placement chain | → | `ts_hierarchylevel` | complete full sync only, in the Account upsert; department=3, hospital=2, hospital group=1; active HCPs only; none clears it |
 | active `ts_isprimary` HCP–HCO affiliation | → | `primarycontactid` | set after the activity affiliation phase; earliest start, then activity ID; none clears it |
-| `externalKeys` E4 (FINESS, site) | → | `ts_finess` | direct, max 20; France only; an ID OneKey no longer sends is cleared |
-| `externalKeys` EF (FINESS, legal entity) | → | `ts_finesslegal` | direct, max 20; same |
-| `externalKeys` E1 (SIRET) | → | `ts_siret` | direct, max 20; same |
-| `externalKeys` E3 (CIP) | → | `ts_cipcode` | direct, max 20; same |
+| `externalKeys` E4 (FINESS, site) | → | `ts_finess` | WFR only, 1–20 letters or digits |
+| `externalKeys` EF (FINESS, legal entity) | → | `ts_finesslegal` | WFR only, 1–20 letters or digits |
+| `externalKeys` E1 (SIRET) | → | `ts_siret` | WFR only, 14 digits |
+| `externalKeys` E3 (CIP) | → | `ts_cipcode` | WFR only, 1–20 letters or digits |
 | `address_street` | → | `address1_line1` | direct |
 | `address_city` | → | `address1_city` | direct |
 | `address_postalCode` | → | `address1_postalcode` | direct |
@@ -54,7 +54,10 @@
 | `hospitalWorkplaceEid` | → | `ts_hospital` | lookup |
 | hospital's parent | → | `ts_hospitalgroup` | lookup |
 | `usualName` | → | `department` | direct |
-| `externalKeys` I8 (RPPS) | → | `ts_rpps` | direct, max 20; France only; cleared when OneKey no longer sends it |
+| `externalKeys` I8 (RPPS) | → | `ts_rpps` | WFR only, 11 digits |
+
+French identifiers are text. The FINESS and CIP rules are provisional. Only a complete record
+with readable keys can clear a missing ID. Invalid values and partial records preserve stored IDs.
 
 ### Address (Workplace address → CustomerAddress)
 

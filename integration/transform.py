@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from .hco_name import nameless_account_name
 from .lookup_sync import CatalogUnavailable, odata_lookup_bind, render_external_id
 from .picklist_gaps import PicklistGapCollector
+from .validation import valid_identifier
 
 if TYPE_CHECKING:
     from .dynamic_mapping import FieldMapping, MappingConfig
@@ -85,6 +86,20 @@ class TransformEngine:
         self.country_resolver = None
         self._current_entity: str = ""
         self._current_eid: str = ""
+        self._ordinary: dict[str, list[FieldMapping]] = {}
+        self._identifiers: dict[str, list[tuple[FieldMapping, str | None]]] = {}
+        self._contact_lookups: list[FieldMapping] = []
+        for entity in ("account", "contact"):
+            self._ordinary[entity] = []
+            self._identifiers[entity] = []
+            for mapping in config.get_field_mappings(entity):
+                if entity == "contact" and mapping.target_field in CONTACT_ACCOUNT_LOOKUPS:
+                    self._contact_lookups.append(mapping)
+                elif _EXTERNAL_KEY_FIELD.fullmatch(mapping.source_field):
+                    rule = config.identifier_format(entity, mapping.target_field)
+                    self._identifiers[entity].append((mapping, rule))
+                else:
+                    self._ordinary[entity].append(mapping)
     
     def begin_record(self, target_entity: str, source_eid: str | None = None) -> None:
         """Set context used when recording picklist gaps for the next transform."""
@@ -107,28 +122,20 @@ class TransformEngine:
             logger.debug("include_address is ignored; use customeraddress phase")
         self.begin_record("account", source.get("workplaceEid"))
         payload = {}
-        # Slots OneKey left empty: None clears them, so they skip the filter
-        # that drops empty values below.
-        emptied = {}
         description_parts = []
 
-        mappings = self.config.get_field_mappings("account")
-
-        for fm in mappings:
-            if fm.target_field.startswith("address1_"):
+        # Explicit clears must survive the filter that drops missing values below.
+        codebase = str(source.get("codBase") or "").strip().upper()
+        explicit = self._identifier_payload("account", source, codebase)
+        for fm in self._ordinary["account"]:
+            if not fm.applies_to(codebase) or fm.target_field.startswith("address1_"):
                 continue
             if fm.target_field == "parentaccountid" or fm.source_field in _DERIVED_ACCOUNT_FIELDS:
                 continue
 
-            external = self._external_key_payload(fm, source)
-            if external is not None:
-                for column, value in external.items():
-                    (payload if value is not None else emptied)[column] = value
-                continue
-
             cleared = self._cleared_slot(fm, source)
             if cleared is not None:
-                emptied.update(cleared)
+                explicit.update(cleared)
                 continue
 
             bound = self._bound_lookup(fm, source)
@@ -169,7 +176,7 @@ class TransformEngine:
             # and one HCP. noname remains only when all three parts are blank.
             payload["name"] = nameless_account_name(source, limit=160)
 
-        return {**{k: v for k, v in payload.items() if v is not None}, **emptied}
+        return {**{k: v for k, v in payload.items() if v is not None}, **explicit}
 
     def transform_hcp(
         self,
@@ -195,29 +202,19 @@ class TransformEngine:
             logger.debug("include_address is ignored; use customeraddress phase")
         self.begin_record("contact", source.get("individualEid"))
         payload = {}
-        # Slots OneKey left empty: None clears them, so they skip the filter
-        # that drops empty values below.
-        emptied = {}
         description_parts = []
         jobtitle_parts = []
 
-        mappings = self.config.get_field_mappings("contact")
-
-        for fm in mappings:
-            if fm.target_field.startswith("address1_"):
-                continue
-            if fm.target_field in CONTACT_ACCOUNT_LOOKUPS:
-                continue
-
-            external = self._external_key_payload(fm, source)
-            if external is not None:
-                for column, value in external.items():
-                    (payload if value is not None else emptied)[column] = value
+        # Explicit clears must survive the filter that drops missing values below.
+        codebase = str(source.get("codBase") or "").strip().upper()
+        explicit = self._identifier_payload("contact", source, codebase)
+        for fm in self._ordinary["contact"]:
+            if not fm.applies_to(codebase) or fm.target_field.startswith("address1_"):
                 continue
 
             cleared = self._cleared_slot(fm, source)
             if cleared is not None:
-                emptied.update(cleared)
+                explicit.update(cleared)
                 continue
 
             bound = self._bound_lookup(fm, source)
@@ -273,9 +270,9 @@ class TransformEngine:
                 source.get("individualEid"), fallback
             )
 
-        payload = {**{k: v for k, v in payload.items() if v is not None}, **emptied}
+        payload = {**{k: v for k, v in payload.items() if v is not None}, **explicit}
         payload.update(
-            self.contact_account_binds(account_id, hospital_id, hospital_known, group_id)
+            self.contact_account_binds(account_id, hospital_id, hospital_known, group_id, codebase=codebase)
         )
         return payload
 
@@ -285,6 +282,8 @@ class TransformEngine:
         hospital_id: str = None,
         hospital_known: bool = False,
         group_id: str = None,
+        *,
+        codebase: str = "",
     ) -> dict:
         """Bind the contact's account lookups that entity_mapping.csv maps.
 
@@ -294,7 +293,7 @@ class TransformEngine:
         navigation property set to null on update); without, both are left
         out.
         """
-        mapped = {fm.target_field for fm in self.config.get_field_mappings("contact")}
+        mapped = {fm.target_field for fm in self._contact_lookups if fm.applies_to(codebase)}
         binds: dict[str, Any] = {}
         if account_id:
             for column in ("parentcustomerid", "ts_department"):
@@ -326,10 +325,11 @@ class TransformEngine:
         payload: dict[str, Any] = {}
         key_parts: list[tuple[str, str]] = []
 
+        codebase = str(source.get("codBase") or "").strip().upper()
         mappings = [
             fm
             for fm in self.config.get_field_mappings("ts_affiliation")
-            if fm.mapping_id.startswith("W2W-")
+            if fm.applies_to(codebase) and fm.mapping_id.startswith("W2W-")
         ]
 
         for fm in mappings:
@@ -413,10 +413,11 @@ class TransformEngine:
         key_parts: list[tuple[str, str]] = []
         role_option_values: list[str] = []
 
+        codebase = str(source.get("codBase") or "").strip().upper()
         mappings = [
             fm
             for fm in self.config.get_field_mappings("ts_affiliation")
-            if fm.mapping_id.startswith("AFF-")
+            if fm.applies_to(codebase) and fm.mapping_id.startswith("AFF-")
         ]
 
         for fm in mappings:
@@ -497,10 +498,11 @@ class TransformEngine:
     def affiliation_role_codes(self, source: dict) -> list[str]:
         """The TIH role codes ``AFF-007``..``AFF-016`` read from an activity, each once."""
         codes: list[str] = []
+        codebase = str(source.get("codBase") or "").strip().upper()
         for fm in self.config.get_field_mappings("ts_affiliationrole"):
             if not fm.mapping_id.startswith("AFF-") or fm.target_field != "ts_role":
                 continue
-            if fm.source_field not in source:
+            if not fm.applies_to(codebase) or fm.source_field not in source:
                 continue
             code = str(self._extract_value(source, fm.source_field) or "").strip()
             if code and code not in codes:
@@ -527,10 +529,11 @@ class TransformEngine:
             return []
         rows: list[dict] = []
         seen: set[str] = set()
+        codebase = str(source.get("codBase") or "").strip().upper()
         for fm in self.config.get_field_mappings("ts_affiliationrole"):
             if not fm.mapping_id.startswith("AFF-") or fm.target_field != "ts_role":
                 continue
-            if fm.source_field not in source:
+            if not fm.applies_to(codebase) or fm.source_field not in source:
                 continue
             catalog = self._catalog_payload(fm, source)
             if not catalog:
@@ -596,7 +599,10 @@ class TransformEngine:
         key_parts: list[tuple[str, str]] = []
         slot_token = f"workplaceAddresses.{slot}"
 
+        codebase = str(source.get("codBase") or "").strip().upper()
         for fm in self.config.get_field_mappings("customeraddress"):
+            if not fm.applies_to(codebase):
+                continue
             path = fm.source_field_path or ""
             # Skip other address slots so P_2/P_3/P_4 do not overwrite P_1.
             if "workplaceAddresses." in path and slot_token not in path:
@@ -740,23 +746,26 @@ class TransformEngine:
             return {f"{catalog_bind_name(mapping.target_field)}@odata.bind": None}
         return {mapping.target_field: None}
 
-    def _external_key_payload(
-        self, mapping: "FieldMapping", source: dict
-    ) -> dict[str, str | None] | None:
-        """Write, clear or keep a national ID column mapped from ``externalKey<code>``.
-
-        Returns None for any other field. A row flattened from its whole entity
-        (``externalKeysLoaded``) carries every ID OneKey holds, so a mapped ID it
-        lacks was removed and its column is cleared; a row without the entity
-        keeps the column ({}). The value is written as sent: no transform rule.
-        """
-        field = mapping.source_field or ""
-        if not _EXTERNAL_KEY_FIELD.match(field):
-            return None
-        value = str(source.get(field) or "").strip()
-        if value:
-            return {mapping.target_field: value[: mapping.max_length] if mapping.max_length else value}
-        return {mapping.target_field: None} if source.get("externalKeysLoaded") else {}
+    def _identifier_payload(self, entity: str, source: dict, codebase: str) -> dict[str, str | None]:
+        """Only a complete, readable entity can prove that an identifier was removed."""
+        updates: dict[str, str | None] = {}
+        if source.get("externalKeysPartial"):
+            return updates
+        for mapping, rule in self._identifiers[entity]:
+            if not mapping.applies_to(codebase):
+                continue
+            field = mapping.source_field
+            if field not in source:
+                if source.get("externalKeysLoaded") is True:
+                    updates[mapping.target_field] = None
+                continue
+            raw = source[field]
+            value = raw.strip() if isinstance(raw, str) else ""
+            if valid_identifier(value, rule, mapping.max_length):
+                updates[mapping.target_field] = value
+            else:
+                logger.warning("Invalid %s for %s, keeping stored identifier", mapping.target_field, self._current_eid)
+        return updates
 
     def _bound_lookup(self, mapping: "FieldMapping", source: dict) -> dict | None:
         """Bind a country or code-list lookup, or return None to keep the normal transform."""

@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from integration import setup_logging
 from integration.job_trace import TRIGGER_BY_NAME
 from integration.scheduled_sync import run_from_env
+from scripts._country_jobs import run_country_jobs
 
 
 def parse_args():
@@ -81,9 +82,12 @@ def main() -> int:
         logging.DEBUG if args.verbose else (logging.WARNING if args.quiet else logging.INFO)
     )
     setup_logging(level=log_level)
-    codebases = [part.strip().upper() for part in args.codbase.split(",") if part.strip()]
+    return run_country_jobs(args.codbase, lambda country: _run_country(args, country))
+
+
+def _run_country(args: argparse.Namespace, country: str) -> int:
     result = run_from_env(
-        codebases=codebases,
+        codebases=[country],
         full=args.full,
         date_from=args.date_from,
         date_to=args.date_to,
@@ -94,7 +98,7 @@ def main() -> int:
         bulk_batch_size=args.bulk_batch_size,
     )
     print("\n" + "=" * 60)
-    print("SCHEDULED SYNC")
+    print(f"SCHEDULED SYNC {country}")
     print("=" * 60)
     print(f"Success: {result.get('success', False)}")
     full = result.get("full")

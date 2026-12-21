@@ -49,6 +49,10 @@ class FieldMapping:
     transform_rule: str
     default_value: str | None
     notes: str
+    applicable_codebases: frozenset[str] = frozenset()
+
+    def applies_to(self, codebase: str) -> bool:
+        return not self.applicable_codebases or codebase in self.applicable_codebases
 
 
 @dataclass
@@ -103,7 +107,7 @@ class FieldConstraint:
     platform: str
     entity: str
     field: str
-    constraint_type: str  # "max_length", "required", "pattern"
+    constraint_type: str  # "max_length", "required", "identifier"
     constraint_value: str
     error_action: str  # "truncate", "error", "warn"
     notes: str
@@ -301,7 +305,10 @@ class MappingConfig:
             if pt.mapping_type
         }
 
-    
+    def identifier_format(self, entity: str, field: str) -> str | None:
+        rules = self._constraints_by_field.get(f"{entity}.{field}".lower(), ())
+        return next((rule.constraint_value for rule in rules if rule.constraint_type == "identifier"), None)
+
     def get_max_length(self, entity: str, field: str) -> int | None:
         """Get max length constraint for a field."""
         key = f"{entity}.{field}".lower()
@@ -336,13 +343,15 @@ def _parse_bool(value: str | None, where: str = "") -> bool:
     raise ValueError(f"{where}: {value!r} is not true or false")
 
 
-def _parse_int(value: str, default: int = None) -> int | None:
-    """Parse integer from CSV string."""
+def _parse_int(value: str, default: int | None = None, *, where: str = "") -> int | None:
+    """Report a bad length with its CSV location. Legacy load orders allow N/A."""
     if not value or not value.strip():
         return default
     try:
         return int(value)
-    except ValueError:
+    except ValueError as exc:
+        if where:
+            raise ValueError(f"{where}: {value!r} is not an integer") from exc
         return default
 
 
@@ -365,11 +374,16 @@ def load_field_mappings(csv_path: Path) -> list[FieldMapping]:
                 source_entity=row["source_entity"],
                 source_field=row["source_field"],
                 source_field_path=row["source_field_path"],
+                applicable_codebases=frozenset(
+                    code.strip().upper()
+                    for code in row.get("applicable_codebases", "").split("|")
+                    if code.strip()
+                ),
                 target_platform=row["target_platform"],
                 target_entity=row["target_entity"],
                 target_field=row["target_field"],
                 target_field_type=row["target_field_type"],
-                max_length=_parse_int(row.get("max_length", "")),
+                max_length=_parse_int(row.get("max_length", ""), where=f"{csv_path} line {reader.line_num} max_length"),
                 is_required=_parse_bool(row.get("is_required", "false"), f"{csv_path} line {reader.line_num}"),
                 is_key=_parse_bool(row.get("is_key", "false"), f"{csv_path} line {reader.line_num}"),
                 is_lookup=_parse_bool(row.get("is_lookup", "false"), f"{csv_path} line {reader.line_num}"),

@@ -10,6 +10,7 @@ Validates:
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -82,6 +83,17 @@ class ValidationResult:
                 logger.info(str(info))
 
 
+def valid_identifier(value: str, rule: str | None, limit: int | None) -> bool:
+    """National IDs are text. Truncation or numeric conversion would change identity."""
+    if not value or (limit and len(value) > limit):
+        return False
+    if not rule:
+        return True
+    if rule == "alphanumeric":
+        return value.isascii() and value.isalnum()
+    return rule == f"digits:{len(value)}" and value.isascii() and value.isdigit()
+
+
 class MappingValidator:
     """Validates mapping configuration and source data against it."""
     
@@ -142,24 +154,84 @@ class MappingValidator:
                         message=f"Lookup references unknown entity: {fm.lookup_entity}",
                     ))
         
-        # Check for duplicate target field mappings
-        seen = set()
-        for fm in self.config.field_mappings:
-            key = (fm.target_entity, fm.target_field)
-            if key in seen:
-                result.add_error(ValidationError(
-                    error_type="duplicate_mapping",
-                    severity="info",
-                    entity=fm.target_entity,
-                    field=fm.target_field,
-                    message=f"Multiple mappings for same target field (may be intentional for fallbacks)",
-                ))
-            seen.add(key)
-
+        self._validate_unique_mappings(result)
         self._validate_decode_and_picklist_targets(result)
 
         logger.info("Mapping config validation: %s", result.summary())
         return result
+
+    def _validate_unique_mappings(self, result: ValidationResult) -> None:
+        """Reject ambiguous CSV rows before dictionary indexing can hide conflicts."""
+        def error(kind: str, location: str, message: str) -> None:
+            result.add_error(ValidationError(kind, "error", location, None, message))
+
+        ids: set[str] = set()
+        for row in [*self.config.field_mappings, *self.config.value_mappings]:
+            if row.mapping_id in ids:
+                error("duplicate_mapping_id", row.mapping_id, "Duplicate mapping ID")
+            ids.add(row.mapping_id)
+
+        sources: dict[tuple[str, str], str] = {}
+        options: dict[tuple[str, int], str] = {}
+        for vm in self.config.value_mappings:
+            kind = vm.mapping_type.lower().replace(" ", "")
+            source = (kind, vm.source_code)
+            if source in sources:
+                error("duplicate_code", vm.mapping_id, f"Source code already mapped by {sources[source]}")
+            sources[source] = vm.mapping_id
+            if self.config.get_picklist_target(kind):
+                try:
+                    option = (kind, int(vm.target_value))
+                except ValueError:
+                    error("invalid_option", vm.mapping_id, "Choice option must be an integer")
+                    continue
+                label = (vm.target_label or vm.source_value or str(option[1])).strip()
+                if options.setdefault(option, label) != label:
+                    error("conflicting_label", vm.mapping_id, f"Conflicting labels for {option}")
+
+        supported = set(self.config._value_map.get("codebase", {}))
+        targets: dict[tuple[str, str, str], list[FieldMapping]] = {}
+        for fm in self.config.field_mappings:
+            unknown = fm.applicable_codebases - supported
+            if unknown:
+                error("unsupported_codebase", fm.mapping_id, f"Unknown codebases {sorted(unknown)}")
+            if fm.max_length is not None and fm.max_length <= 0:
+                error("invalid_length", fm.mapping_id, "Maximum length must be positive")
+            # Address slots, roles and the two kinds of affiliation create separate rows.
+            slot = ""
+            if fm.target_entity == "customeraddress":
+                # The CSV repeats the common parent and workplace key for each address.
+                if fm.source_field == "workplaceEid" and fm.target_field in {"parentid", "ts_externalid"}:
+                    continue
+                slot = fm.source_field_path.partition("workplaceAddresses.")[2].partition(".")[0]
+            elif fm.target_entity == "ts_affiliationrole" and fm.target_field == "ts_role":
+                slot = fm.source_field
+            elif fm.target_entity == "ts_affiliation":
+                slot = fm.source_entity
+            group = (fm.target_entity, fm.target_field, slot)
+            for other in targets.setdefault(group, []):
+                if (fm.applicable_codebases and other.applicable_codebases
+                        and fm.applicable_codebases.isdisjoint(other.applicable_codebases)):
+                    continue
+                if fm.transform_rule.startswith(("append:", "fallback_for:")):
+                    continue
+                if fm.target_field == "description" and fm.transform_rule.startswith("template:"):
+                    continue
+                error("duplicate_mapping", fm.mapping_id, f"Target already mapped by {other.mapping_id}")
+            targets[group].append(fm)
+
+        seen_rules: set[tuple[str, str, str]] = set()
+        for rule in self.config.field_constraints:
+            key = (rule.entity, rule.field, rule.constraint_type)
+            value = rule.constraint_value
+            valid = (
+                (rule.constraint_type == "required" and value.lower() in {"true", "false"})
+                or (rule.constraint_type == "max_length" and re.fullmatch(r"[1-9][0-9]*", value))
+                or (rule.constraint_type == "identifier" and re.fullmatch(r"alphanumeric|digits:[1-9][0-9]*", value))
+            )
+            if not valid or key in seen_rules:
+                error("invalid_constraint", rule.constraint_id, f"Invalid or repeated constraint for {key}")
+            seen_rules.add(key)
 
     def _validate_decode_and_picklist_targets(self, result: ValidationResult) -> None:
         """Ensure decode: rules line up with value_mapping + picklist_targets.
@@ -281,8 +353,9 @@ class MappingValidator:
         result = ValidationResult()
         mappings = self.config.get_field_mappings(target_entity)
         
+        codebase = str(record.get("codBase") or "").strip().upper()
         for fm in mappings:
-            if not fm.is_required:
+            if not fm.is_required or not fm.applies_to(codebase):
                 continue
             
             # Extract value from source using simple path
@@ -341,7 +414,10 @@ class MappingValidator:
         result = ValidationResult()
         lookup_mappings = self.config.get_lookup_mappings(target_entity)
         
+        codebase = str(source_record.get("codBase") or "").strip().upper()
         for fm in lookup_mappings:
+            if not fm.applies_to(codebase):
+                continue
             lookup_value = self._extract_value(source_record, fm.source_field)
             
             if not lookup_value:
@@ -452,7 +528,7 @@ class DataverseValidator:
         columns = self.entity_columns(entity_name)
         return columns is None or field_name in columns
 
-    def validate_schema(self, config: "MappingConfig") -> ValidationResult:
+    def validate_schema(self, config: "MappingConfig", codebases: list[str] | None = None) -> ValidationResult:
         """Validate that required Dataverse entities and fields exist.
         
         Args:
@@ -487,12 +563,14 @@ class DataverseValidator:
                     message=f"Entity set validated: {entity_def.entity_set}",
                 ))
 
-        self._validate_columns(config, result)
+        self._validate_columns(config, result, {c.strip().upper() for c in codebases or []})
 
         logger.info("Dataverse schema validation: %s", result.summary())
         return result
 
-    def _validate_columns(self, config: "MappingConfig", result: ValidationResult) -> None:
+    def _validate_columns(
+        self, config: "MappingConfig", result: ValidationResult, codebases: set[str]
+    ) -> None:
         """Report the mapped columns a table lacks, one entry per table.
 
         Dataverse rejects every record that carries a missing column. On a
@@ -507,7 +585,7 @@ class DataverseValidator:
                 {
                     fm.target_field
                     for fm in config.get_field_mappings(entity_def.entity_name)
-                    if fm.target_field
+                    if fm.target_field and (not codebases or any(fm.applies_to(c) for c in codebases))
                 }
             )
             if not fields:

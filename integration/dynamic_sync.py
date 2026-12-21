@@ -50,7 +50,7 @@ from .job_trace import (
     JobTracer,
 )
 from onekey.parse import compose_hcp_result, flatten_hcp, flatten_hco
-from dataverse.client import chunked, escape_odata
+from dataverse.client import chunked, escape_odata, normalize_key
 
 if TYPE_CHECKING:
     from onekey import OneKeyClient
@@ -280,7 +280,7 @@ class DynamicSyncEngine:
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise SyncPaused(f"time budget spent before a {before} batch", phase, stats)
 
-    def validate_before_sync(self) -> ValidationResult:
+    def validate_before_sync(self, codebases: list[str] | None = None) -> ValidationResult:
         """Run all validation checks before starting sync."""
         started = self.sync_logger.phase_started("validation")
 
@@ -290,7 +290,7 @@ class DynamicSyncEngine:
         result.merge(mapping_result)
         self.sync_logger.log_validation_result(mapping_result, "Mapping Config")
 
-        schema_result = self.dataverse_validator.validate_schema(self.config)
+        schema_result = self.dataverse_validator.validate_schema(self.config, codebases)
         result.merge(schema_result)
         self.sync_logger.log_validation_result(schema_result, "Dataverse Schema")
 
@@ -554,7 +554,7 @@ class DynamicSyncEngine:
             self.transformer.picklist_gaps.clear()
             self.sync_logger.start_sync(sync_label, codebases)
 
-            validation = self.validate_before_sync()
+            validation = self.validate_before_sync(codebases)
             if not validation.is_valid:
                 logger.error(msg("Sync aborted, pre-sync validation failed", _ctx(self)))
                 results["validation"] = validation.summary()
@@ -779,7 +779,7 @@ class DynamicSyncEngine:
             self.transformer.picklist_gaps.clear()
             self.sync_logger.start_sync("affiliations_only", codebases)
 
-            validation = self.validate_before_sync()
+            validation = self.validate_before_sync(codebases)
             if not validation.is_valid:
                 logger.error(msg("Sync aborted, pre-sync validation failed", _ctx(self)))
                 results["validation"] = validation.summary()
@@ -1048,7 +1048,7 @@ class DynamicSyncEngine:
             self.transformer.picklist_gaps.clear()
             self.sync_logger.start_sync("delta", codebases, date_from, date_to)
 
-            validation = self.validate_before_sync()
+            validation = self.validate_before_sync(codebases)
             if not validation.is_valid:
                 logger.error(msg("Sync aborted, pre-sync validation failed", _ctx(self)))
                 results["validation"] = validation.summary()
@@ -1258,7 +1258,7 @@ class DynamicSyncEngine:
                 self.sync_logger.phase_finished(
                     "extract", started, {"workplaces": len(raw_workplaces)}, codbase=codebase
                 )
-            flattened = [flatten_hco(r) for r in raw_workplaces]
+            flattened = [flatten_hco(r, authoritative=True) for r in raw_workplaces]
 
         self._stamp_nameless_hcp_names(flattened)
         # A complete full sync writes every account's level, an empty one too,
@@ -2702,6 +2702,7 @@ class DynamicSyncEngine:
         composed: list[dict] | None = None,
         partial: set[str] | None = None,
         update_only: set[str] | None = None,
+        authoritative: bool = True,
     ) -> dict:
         with self._phase(PHASE_HCP, "contacts", codbase=codebase) as phase:
             phase["stats"] = self._sync_hcps_impl(
@@ -2713,6 +2714,7 @@ class DynamicSyncEngine:
                 composed=composed,
                 partial=partial,
                 update_only=update_only,
+                authoritative=authoritative,
             )
             return phase["stats"]
 
@@ -2726,6 +2728,7 @@ class DynamicSyncEngine:
         composed: list[dict] | None = None,
         partial: set[str] | None = None,
         update_only: set[str] | None = None,
+        authoritative: bool = True,
     ) -> dict:
         """Sync HCPs for a single codebase using bulk upserts.
 
@@ -2749,7 +2752,7 @@ class DynamicSyncEngine:
         if not composed:
             return result
 
-        flattened = [flatten_hcp(r) for r in composed]
+        flattened = [flatten_hcp(r, authoritative=authoritative) for r in composed]
 
         # A contact's department is its workplace; its hospital is that
         # workplace's parent.
@@ -2874,8 +2877,11 @@ class DynamicSyncEngine:
         key_name = prepared[0][1]
         done = 0
         update_only = update_only or set()
-        # Not resolving their pending failures: part of the row was left out.
-        open_failures = set(partial or ()) | unplaced | update_only
+        # A successful update-only replay confirms a retry. A routine population
+        # update may omit the part of an older failure that still needs replay.
+        open_failures = set(partial or ()) | unplaced
+        if not self.tracer.retry:
+            open_failures.update(update_only)
         groups_of_rows = (
             [row for row in prepared if row[0] not in update_only],
             [row for row in prepared if row[0] in update_only],
@@ -3033,7 +3039,7 @@ class DynamicSyncEngine:
         try:
             flattened_hcos: list[dict] = []
             if workplaces:
-                flattened_hcos = [flatten_hco(r) for r in workplaces]
+                flattened_hcos = [flatten_hco(r, authoritative=True) for r in workplaces]
                 hco_result, flattened_hcos, _ = self._sync_hcos(
                     codebase,
                     dry_run=dry_run,
@@ -3155,11 +3161,13 @@ class DynamicSyncEngine:
                 for eid in needed:
                     record = self.dataverse.find_one(
                         "contacts",
-                        filter=f"{field_name} eq '{eid}'",
-                        select=[field_name, "contactid"],
+                        filter=f"{field_name} eq '{escape_odata(eid)}'",
+                        select=[field_name, "contactid", "statecode", "ts_substatus"],
                     )
                     if record and record.get("contactid"):
                         self._contact_cache[eid] = record["contactid"]
+                        if self._retired(record):
+                            self._retired_contact_eids.add(eid)
         except Exception as e:
             # Raise rather than carry on: every contact left out of the cache
             # would fail as "not found", a non-retryable lookup failure, and
@@ -3178,6 +3186,13 @@ class DynamicSyncEngine:
         found = self._lookup_accounts_bulk([workplace_eid])
         return found.get(workplace_eid)
     
+    def _eligible_accounts(self, eids) -> set[str]:
+        """Closed accounts remain eligible. Only contract retirement excludes an ID."""
+        return set(self._lookup_accounts_bulk(eids)) - self._retired_account_eids
+
+    def _eligible_contacts(self, eids) -> set[str]:
+        return set(self._lookup_contacts_bulk(eids)) - self._retired_contact_eids
+
     def _admit_known(self, workplace_eids=(), individual_eids=()) -> set[str]:
         """Count workplaces and individuals already in Dataverse as contracted.
 
@@ -3194,7 +3209,7 @@ class DynamicSyncEngine:
             if eid and str(eid) not in self._contracted_workplace_eids
         }
         admitted = (
-            set(self._lookup_accounts_bulk(wanted)) - self._retired_account_eids if wanted else set()
+            self._eligible_accounts(wanted) if wanted else set()
         )
         self._contracted_workplace_eids |= admitted
         wanted = {
@@ -3203,7 +3218,7 @@ class DynamicSyncEngine:
         }
         if wanted:
             self._contracted_individual_eids |= (
-                set(self._lookup_contacts_bulk(wanted)) - self._retired_contact_eids
+                self._eligible_contacts(wanted)
             )
         return admitted
 
@@ -3411,6 +3426,8 @@ class DynamicSyncEngine:
                 "(" + " or ".join(f"startswith({key},'{escape_odata(o)} - ')" for o in chunk) + ")"
                 for chunk in chunked(sorted(owners), 25)
             ]
+        owners = {normalize_key(eid) for eid in owners}
+        current = {normalize_key(key) for key in current}
         stale = []
         for scope in scopes:
             for row in self.dataverse.retrieve_multiple(
@@ -3418,7 +3435,7 @@ class DynamicSyncEngine:
                 select=[key, "ts_affiliationid"],
                 filter=f"statecode eq 0 and contains({key},' - ') and {scope}",
             ):
-                row_key = row.get(key) or ""
+                row_key = normalize_key(row.get(key) or "")
                 if row_key.split(" - ")[0] in owners and row_key not in current:
                     stale.append(row)
         deactivated = 0
@@ -3467,8 +3484,8 @@ class DynamicSyncEngine:
         """
         counts = dict(_EMPTY_CONTRACT)
         workplace_records, individual_records, activity_records = packets
-        workplaces = {str(eid) for eid in map(workplace_eid_from_record, workplace_records) if eid}
-        individuals = {str(eid) for eid in map(individual_eid_from_record, individual_records) if eid}
+        workplaces = {normalize_key(eid) for eid in map(workplace_eid_from_record, workplace_records) if eid}
+        individuals = {normalize_key(eid) for eid in map(individual_eid_from_record, individual_records) if eid}
         if not workplaces or not individuals:
             return counts, None
         # The activities the activity phase writes (both ends in the contract)
@@ -3479,12 +3496,12 @@ class DynamicSyncEngine:
             flat = flatten_activity_for_affiliation(record)
             if (
                 flat.get("activityEid")
-                and str(flat.get("workplaceEid")) in workplaces
-                and str(flat.get("individualEid")) in individuals
+                and normalize_key(flat.get("workplaceEid")) in workplaces
+                and normalize_key(flat.get("individualEid")) in individuals
             ):
-                activities.add(str(flat["activityEid"]))
+                activities.add(normalize_key(flat["activityEid"]))
                 roles.update(
-                    affiliation_role_name(flat["activityEid"], code)
+                    normalize_key(affiliation_role_name(flat["activityEid"], code))
                     for code in self.transformer.affiliation_role_codes(flat)
                 )
 
@@ -3518,7 +3535,7 @@ class DynamicSyncEngine:
             filter=f"statecode eq 0 and startswith(ts_name,'{prefix}')",
         )
 
-        gone = {str(row["accountid"]).lower() for row in accounts if str(row.get(account_key) or "") not in workplaces}
+        gone = {str(row["accountid"]).lower() for row in accounts if normalize_key(row.get(account_key) or "") not in workplaces}
         # One PATCH per record, whatever it needs: path -> (body, kinds, key).
         writes: dict[str, tuple[dict, list[str], str]] = {}
 
@@ -3537,13 +3554,13 @@ class DynamicSyncEngine:
 
         for row in accounts:
             key = str(row.get(account_key) or "")
-            if key not in workplaces:
+            if normalize_key(key) not in workplaces:
                 retire(f"accounts({row['accountid']})", row, "accounts", key)
             elif str(row.get("_parentaccountid_value") or "").lower() in gone:
                 plan(f"accounts({row['accountid']})", {"parentaccountid": None}, "parents", key)
         for row in contacts:
             key = str(row.get(contact_key) or "")
-            if key not in individuals:
+            if normalize_key(key) not in individuals:
                 retire(f"contacts({row['contactid']})", row, "contacts", key)
             cleared = {nav: None for field, nav in lookups.items() if str(row.get(f"_{field}_value") or "").lower() in gone}
             if cleared:
@@ -3552,14 +3569,14 @@ class DynamicSyncEngine:
             key = str(row.get(affiliation_key) or "")
             if " - " in key:
                 # HCO–HCO: "{from} - {to} - {linkCode}".
-                stale = any(end not in workplaces for end in key.split(" - ")[:2])
+                stale = any(normalize_key(end) not in workplaces for end in key.split(" - ")[:2])
             else:
-                stale = key not in activities
+                stale = normalize_key(key) not in activities
             if stale:
                 plan(f"{entity_set}({row['ts_affiliationid']})", {"statecode": 1}, "affiliations", key)
         for row in role_rows:
             key = str(row.get("ts_name") or "")
-            if key not in roles:
+            if normalize_key(key) not in roles:
                 plan(f"{role_set}({row['ts_affiliationroleid']})", {"statecode": 1}, "roles", key)
 
         planned = dict(_EMPTY_CONTRACT)
@@ -3632,16 +3649,12 @@ class DynamicSyncEngine:
         departments: dict[str, str] = {}
         moves = {i: w for i, w in moves.items() if i and w and i not in skip}
         if moves:
-            self._lookup_contacts_bulk(list(moves))
-            self._lookup_accounts_bulk(set(moves.values()))
+            contacts = self._eligible_contacts(list(moves))
+            accounts = self._eligible_accounts(set(moves.values()))
             for individual, workplace in moves.items():
                 # As in the full sync, a retired workplace places nobody; the
                 # delta cannot see the other activities, so nothing moves.
-                if (
-                    individual in self._contact_cache
-                    and workplace in self._account_cache
-                    and workplace not in self._retired_account_eids
-                ):
+                if individual in contacts and workplace in accounts:
                     departments[individual] = str(self._account_cache[workplace]).lower()
         applied = set(departments)
         if changed_workplace_eids:
@@ -3654,10 +3667,12 @@ class DynamicSyncEngine:
             for chunk in chunked(changed, 25):
                 rows = self.dataverse.retrieve_multiple(
                     "contacts",
-                    select=[key, "_ts_department_value"],
+                    select=[key, "_ts_department_value", "statecode", "ts_substatus"],
                     filter=" or ".join(f"_{column}_value eq {i}" for column in columns for i in chunk),
                 )
                 for row in rows:
+                    if self._retired(row):
+                        continue
                     individual, department = row.get(key), row.get("_ts_department_value")
                     if individual and department and individual not in skip and individual not in departments:
                         departments[individual] = str(department).lower()
@@ -3675,7 +3690,8 @@ class DynamicSyncEngine:
             payloads.append({
                 key: individual,
                 **self.transformer.contact_account_binds(
-                    department, hospital, True, groups.get(hospital) if hospital else None
+                    department, hospital, True, groups.get(hospital) if hospital else None,
+                    codebase=individual[:3].upper(),
                 ),
             })
         for chunk in chunked(payloads, self.bulk_batch_size):
@@ -3700,10 +3716,11 @@ class DynamicSyncEngine:
         for chunk in chunked(sorted({str(i).lower() for i in account_ids if i}), 50):
             for row in self.dataverse.retrieve_multiple(
                 "accounts",
-                select=["accountid", "ts_structuretype", "_parentaccountid_value"],
+                select=["accountid", "ts_structuretype", "_parentaccountid_value", "statecode", "ts_substatus"],
                 filter=" or ".join(f"accountid eq {i}" for i in chunk),
             ):
-                rows[str(row.get("accountid")).lower()] = row
+                if not self._retired(row):
+                    rows[str(row.get("accountid")).lower()] = row
         return rows
 
     def _account_parents(self, workplace_eids) -> dict[str, str | None]:
@@ -3753,11 +3770,13 @@ class DynamicSyncEngine:
                 for eid in needed:
                     record = self.dataverse.find_one(
                         "accounts",
-                        filter=f"{field_name} eq '{eid}'",
-                        select=[field_name, "accountid"],
+                        filter=f"{field_name} eq '{escape_odata(eid)}'",
+                        select=[field_name, "accountid", "statecode", "ts_substatus"],
                     )
                     if record and record.get("accountid"):
                         self._account_cache[eid] = record["accountid"]
+                        if self._retired(record):
+                            self._retired_account_eids.add(eid)
         except Exception as e:
             # Raise for the reason given in _lookup_contacts_bulk.
             logger.warning(msg("Account lookup failed", _ctx(self), error=str(e)))

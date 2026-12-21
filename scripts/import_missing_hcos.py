@@ -67,7 +67,7 @@ def extract_workplaces(client: OneKeyClient, codebase: str, max_records=None):
     ):
         if (record.get("entityType") or "").upper() != "WORKPLACE":
             continue
-        rows.append(flatten_hco(record))
+        rows.append(flatten_hco(record, authoritative=True))
     return rows
 
 

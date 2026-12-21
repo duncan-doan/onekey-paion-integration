@@ -239,7 +239,8 @@ class SyncLogger:
     """Structured logger for sync operations."""
     
     def __init__(self, session_id: str = None, log_dir: Path = None):
-        self.session_id = session_id or datetime.now().strftime("%Y%m%d_%H%M%S")
+        # Consecutive country jobs can finish within the same second.
+        self.session_id = session_id or datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         # None when SYNC_LOG_DIR is off or the directory is not writable.
         self.log_dir = Path(log_dir) if log_dir else env_log_dir()
 

@@ -1,10 +1,12 @@
 """Offline tests for the pre-sync Dataverse schema check."""
 
+from dataclasses import replace
+
 import pytest
 
 from dataverse.exceptions import DataverseHTTPError
 from integration.dynamic_mapping import load_mapping_config
-from integration.validation import DataverseValidator
+from integration.validation import DataverseValidator, MappingValidator
 
 
 class Client:
@@ -74,15 +76,19 @@ def test_the_mapped_columns_all_present_pass():
     assert result.warnings == []
 
 
-def test_a_missing_column_on_a_required_table_stops_the_sync():
-    # Dataverse rejects every account that carries the column, so the sync
+@pytest.mark.parametrize("table,column", [
+    ("account", "ts_substatus"), ("account", "ts_finess"), ("account", "ts_finesslegal"),
+    ("account", "ts_siret"), ("account", "ts_cipcode"), ("contact", "ts_rpps"),
+])
+def test_a_missing_column_on_a_required_table_stops_the_sync(table, column):
+    # Dataverse rejects every record that carries the column, so the sync
     # used to start and fail on each record instead.
     config = load_mapping_config()
-    client = SchemaClient(config, drop={"account": "ts_substatus"})
+    client = SchemaClient(config, drop={table: column})
     result = DataverseValidator(client).validate_schema(config)
     assert not result.is_valid
-    assert any("account" in m and "ts_substatus" in m for m in _messages(result))
-    assert "ts_substatus" in result.summary()  # the job row says what failed
+    assert any(table in m and column in m for m in _messages(result))
+    assert column in result.summary()  # the job row says what failed
 
 
 def test_a_missing_column_or_table_elsewhere_is_a_warning():
@@ -134,3 +140,62 @@ def test_a_boolean_typo_names_its_row(tmp_path):
                     encoding="utf-8")
     with pytest.raises(ValueError, match="line 2: 'TURE' is not true or false"):
         load_field_mappings(path)
+
+
+@pytest.mark.parametrize("codes,valid", [
+    (["WUK"], True), (["WIT", "WES"], True), (["WFR"], False), (["WIT", "wfr"], False)
+])
+def test_preflight_only_requires_french_columns_when_syncing_france(codes, valid):
+    config = load_mapping_config()
+    client = SchemaClient(config, drop={"account": "ts_finess", "contact": "ts_rpps"})
+    result = DataverseValidator(client).validate_schema(config, codes)
+    assert result.is_valid == valid
+    if not valid:
+        assert "ts_finess" in result.summary() and "ts_rpps" in result.summary()
+
+
+@pytest.mark.parametrize("error", [
+    "duplicate_mapping_id", "duplicate_mapping", "duplicate_code", "conflicting_label",
+    "unsupported_codebase", "invalid_constraint", "invalid_length", "invalid_option",
+])
+def test_ambiguous_or_invalid_csv_content_is_reported_before_sync(error):
+    config = load_mapping_config()
+    assert MappingValidator(config).validate_mapping_config().is_valid
+    mapping = next(f for f in config.field_mappings if f.target_field == "ts_finess")
+    choice = next(v for v in config.value_mappings if config.get_picklist_target(v.mapping_type))
+    if error == "duplicate_mapping_id":
+        config.field_mappings.append(replace(mapping, target_field="new_field"))
+    elif error == "duplicate_mapping":
+        config.field_mappings.append(replace(mapping, mapping_id="NEW"))
+    elif error == "duplicate_code":
+        config.value_mappings.append(replace(choice, mapping_id="NEW"))
+    elif error == "conflicting_label":
+        config.value_mappings.append(replace(choice, mapping_id="NEW", source_code="NEW", target_label="Other"))
+    elif error == "unsupported_codebase":
+        mapping.applicable_codebases = frozenset({"WZZ"})
+    elif error == "invalid_constraint":
+        config.field_constraints[-1].constraint_value = "digits:0"
+    elif error == "invalid_length":
+        mapping.max_length = -1
+    elif error == "invalid_option":
+        choice.target_value = "bad"
+    result = MappingValidator(config).validate_mapping_config()
+    assert error in {issue.error_type for issue in result.errors}
+
+
+def test_invalid_length_names_its_csv_location(tmp_path):
+    from integration.dynamic_mapping import load_field_mappings
+    path = tmp_path / "entity_mapping.csv"
+    path.write_text("mapping_id,source_platform,source_entity,source_field,source_field_path,target_platform,"
+                    "target_entity,target_field,target_field_type,max_length\n"
+                    "HCO-001,OneKey,Workplace,workplaceEid,w,Dataverse,account,ts_externalid,string,two\n",
+                    encoding="utf-8")
+    with pytest.raises(ValueError, match="line 2 max_length"):
+        load_field_mappings(path)
+
+
+def test_disjoint_country_mappings_can_share_a_column():
+    config = load_mapping_config()
+    mapping = next(f for f in config.field_mappings if f.target_field == "ts_finess")
+    config.field_mappings.append(replace(mapping, mapping_id="NEW", applicable_codebases=frozenset({"WES"})))
+    assert MappingValidator(config).validate_mapping_config().is_valid

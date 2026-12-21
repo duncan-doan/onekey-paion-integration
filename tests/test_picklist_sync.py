@@ -36,6 +36,22 @@ def test_a_batch_that_only_failed_as_a_whole_has_no_errors(monkeypatch):
     assert summary["errors"] == 0
 
 
+def test_country_additions_do_not_shadow_existing_codes_or_relabel_shared_options():
+    # Code lookup and choice sync both use dictionaries. A later row can silently
+    # replace a code, or relabel a shared option such as GOR / POR / JUR.
+    config = load_mapping_config()
+    sources = {}
+    options = {}
+    for row in config.value_mappings:
+        source = (row.mapping_type.lower().replace(" ", ""), row.source_code)
+        assert source not in sources, (source, sources.get(source), row.mapping_id)
+        sources[source] = row.mapping_id
+        if config.get_picklist_target(row.mapping_type):
+            option = (row.mapping_type, int(row.target_value))
+            label = row.target_label or row.source_value
+            assert options.setdefault(option, label) == label, (option, row.mapping_id)
+
+
 def test_substatus_targets_the_shared_global_choice():
     config = load_mapping_config()
     target = config.get_picklist_target("substatus")

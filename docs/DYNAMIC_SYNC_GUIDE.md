@@ -188,6 +188,14 @@ if not result.is_valid:
 
 ### Command Line
 
+Both `run_dynamic_sync.py` and `run_scheduled_sync.py` process a comma-separated country list
+one country at a time. For example, `--codbase WIT,WES,WFR` gives Italy, Spain and France separate
+job records and delta windows. If one country fails, the command finishes the remaining countries
+and exits with a failure status. A record limit applies to each country.
+
+The dynamic CLI checks local mappings with `--validate-only` and uses a mock Dataverse client for
+`--dry-run`. Neither verifies the target schema.
+
 ```bash
 # Dry run with validation
 python scripts/run_dynamic_sync.py --dry-run --codbase WUK

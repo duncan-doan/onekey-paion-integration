@@ -114,6 +114,7 @@ class OneKeyClient:
         result_size=10,
         is_in_contract=None,
         extra=None,
+        require_complete=False,
     ):
         """Run ``/ok/search`` and return the list of matched entities.
 
@@ -129,6 +130,8 @@ class OneKeyClient:
             is_in_contract: True restricts the search to the connector's own
                 subscribed population instead of the whole country database.
             extra: Additional top-level keys merged into the request body.
+            require_complete: Retry a truncated search once at the reported size,
+                then reject incomplete results rather than picking a partial match.
 
         Returns:
             list[dict]: the raw ``results`` entries.
@@ -142,23 +145,32 @@ class OneKeyClient:
         payload = self._build_payload(
             entity_type, fields, cod_base, iso_cod2, result_size, is_in_contract, extra
         )
-        envelope = self.session.post_json("/ok/search", payload)
-
-        results = envelope.get("results") or []
-        # Most endpoints return a list; a few key-based ones return a dict map.
-        if isinstance(results, dict):
-            results = list(results.values())
-
-        total = envelope.get("totalNumberOfResults")
-        if total is not None and total > len(results):
-            logger.info(
-                "OneKey search truncated: entity=%s matched=%s returned=%d result_size=%s",
-                entity_type,
-                total,
-                len(results),
-                result_size,
-            )
-        return results
+        expected = 0
+        for attempt in range(2):
+            envelope = self.session.post_json("/ok/search", payload)
+            results = envelope.get("results") or []
+            if isinstance(results, dict):
+                results = list(results.values())
+            total = envelope.get("totalNumberOfResults")
+            if total is not None:
+                count = str(total)
+                if not count.isascii() or not count.isdigit() or len(count) > 10:
+                    if require_complete:
+                        break
+                    return results
+                expected = max(expected, int(total))
+            full_page = not expected and total is None and len(results) == payload.get("resultSize")
+            if len(results) >= expected and not (require_complete and full_page):
+                return results
+            logger.info("OneKey search truncated: entity=%s matched=%s returned=%d", entity_type, total, len(results))
+            if not require_complete:
+                return results
+            # No cursor: one bounded retry, also when a full page has no total.
+            size = expected if expected else 2 * len(results)
+            if attempt or size > 1000:
+                break
+            payload = {**payload, "resultSize": size}
+        raise OneKeyAPIResponseError("OneKey search returned an incomplete set", status="TRUNCATED")
 
     def count(
         self,

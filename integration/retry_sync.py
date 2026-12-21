@@ -47,6 +47,7 @@ from integration.job_trace import (
 )
 from integration.dynamic_sync import main_activity_by_individual
 from onekey import ACTIVITY, EXACT, WORKPLACE, OneKeyHTTPError, search_field
+from onekey.exceptions import OneKeyAPIResponseError
 from onekey.parse import compose_hcp_result, flatten_hco
 
 logger = logging.getLogger(__name__)
@@ -513,18 +514,17 @@ def _retry_step(engine, name: str, codebase: str, rows: list[dict], result: dict
         engine.tracer.recent_failures.clear()
         engine._last_step_stats = None
         started = True
-        missing = _execute_step(engine, name, codebase, rows)
+        issues = _execute_step(engine, name, codebase, rows)
         _apply_step_stats(engine, name, result)
-        failed = list(engine.tracer.recent_failures)
-        for source_id in missing:
-            failed.append(
-                {
-                    "source_id": source_id,
-                    "external_id": "",
-                    "retryable": False,
-                    "message": "OneKey record was not found",
-                }
-            )
+        failed = [*engine.tracer.recent_failures, *issues]
+        if name == "contacts":
+            confirmed = {
+                source for phase, entity, source, _ in engine.succeeded_records
+                if phase == PHASE_HCP and entity == ENTITY_CONTACT
+            }
+            for row in claimed:
+                if row["source_id"] not in confirmed and not _matching_failure(row, failed):
+                    failed.append(_retry_issue(row["source_id"], "Contact update was not confirmed"))
         outcomes = [(row, _outcome(row, _matching_failure(row, failed))) for row in claimed]
         written = _update_failures(
             dataverse,
@@ -593,23 +593,32 @@ def _transient(exc: BaseException) -> bool:
     return classify_failure(exc, None, None)[1]
 
 
-def _execute_step(engine, name: str, codebase: str, rows: list[dict]) -> list[str]:
+def _retry_issue(source_id: str, message: str, *, retryable: bool = True) -> dict:
+    """Outcome for a single source that cannot safely be replayed in this batch."""
+    return {"source_id": source_id, "message": message, "retryable": retryable}
+
+
+def _not_found(source_id: str) -> dict:
+    return _retry_issue(source_id, "OneKey record was not found", retryable=False)
+
+
+def _execute_step(engine, name: str, codebase: str, rows: list[dict]) -> list[dict]:
     if name == "accounts":
-        flats, missing = _workplaces(engine, codebase, rows)
+        flats, issues = _workplaces(engine, codebase, rows)
         if flats:
             stats, _, _ = engine._sync_hcos(codebase, flattened=flats)
             engine._last_step_stats = ("accounts", stats)
-        return missing
+        return issues
     if name == "addresses":
-        flats, missing = _workplaces(engine, codebase, rows)
+        flats, issues = _workplaces(engine, codebase, rows)
         if flats:
             engine._last_step_stats = (
                 "addresses",
                 engine._sync_addresses(flats),
             )
-        return missing
+        return issues
     if name == "hierarchy":
-        flats, missing = _workplaces(engine, codebase, rows)
+        flats, issues = _workplaces(engine, codebase, rows)
         if flats:
             allow = set()
             for flat in flats:
@@ -617,37 +626,38 @@ def _execute_step(engine, name: str, codebase: str, rows: list[dict]) -> list[st
                     allow.add(str(flat["workplaceEid"]))
                 if flat.get("parentWorkplaceEid"):
                     allow.add(str(flat["parentWorkplaceEid"]))
+            allow = engine._eligible_accounts(allow)
             engine._last_step_stats = (
                 "hierarchy",
                 engine._sync_hierarchy(flats, allowed_workplace_eids=allow),
             )
-        return missing
+        return issues
     if name == "affiliations":
-        raws, missing = _raw_workplaces(engine, codebase, rows)
+        raws, issues = _raw_workplaces(engine, codebase, rows)
         if raws:
-            allow = _relation_allow_set(raws)
+            allow = engine._eligible_accounts(_relation_allow_set(raws))
             engine._contracted_workplace_eids |= allow
             engine._last_step_stats = (
                 "affiliations",
                 engine._sync_hco_relations(raws, allowed_workplace_eids=allow),
             )
-        return missing
+        return issues
     if name == "contacts":
-        composed, missing, update_only = _composed_hcps(engine, codebase, rows)
+        composed, issues, update_only = _composed_hcps(engine, codebase, rows)
         if composed:
             engine._last_step_stats = (
                 "contacts",
                 engine._sync_hcps(codebase, composed=composed, update_only=update_only),
             )
-        return missing
+        return issues
     if name == "activity_affiliations":
-        packets, missing = _activities(engine, codebase, rows)
+        packets, issues = _activities(engine, codebase, rows)
         if packets:
             engine._last_step_stats = (
                 "activity_affiliations",
                 engine._sync_activity_affiliations(packets),
             )
-        return missing
+        return issues
     return []
 
 
@@ -688,38 +698,41 @@ def _get_by_id(engine, eid: str, entity_type: str, codebase: str) -> dict | None
     return record
 
 
-def _workplaces(engine, codebase: str, rows: list[dict]) -> tuple[list[dict], list[str]]:
-    flats = []
-    missing = []
-    seen = set()
-    for row in rows:
-        source_id = row["source_id"]
-        if source_id in seen:
-            continue
-        seen.add(source_id)
-        raw = _get_by_id(engine, source_id, WORKPLACE, codebase)
-        if not raw:
-            missing.append(source_id)
-            continue
-        flats.append(flatten_hco(raw))
-    return flats, missing
+def _detail(record: dict | None, codebase: str, entity: str) -> dict:
+    """Reject inconsistent country or contract information, including on nested entities."""
+    if not isinstance(record, dict):
+        return {}
+    detail = record.get(entity)
+    if not isinstance(detail, dict):
+        return {}
+    for part in (record, detail):
+        if part.get("isInContract") is False or (part.get("codBase") or codebase) != codebase:
+            return {}
+    return detail
 
 
-def _raw_workplaces(engine, codebase: str, rows: list[dict]) -> tuple[list[dict], list[str]]:
+def _workplaces(engine, codebase: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    raws, issues = _raw_workplaces(engine, codebase, rows)
+    return [flatten_hco(raw, authoritative=True) for raw in raws], issues
+
+
+def _raw_workplaces(engine, codebase: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
     raws = []
-    missing = []
-    seen = set()
-    for row in rows:
-        source_id = row["source_id"]
-        if source_id in seen:
+    issues = []
+    ids = list(dict.fromkeys(row["source_id"] for row in rows))
+    engine._lookup_accounts_bulk(ids)
+    for source_id in ids:
+        if source_id in engine._retired_account_eids:
+            issues.append(_retry_issue(source_id, "Account was retired from the contract", retryable=False))
             continue
-        seen.add(source_id)
         raw = _get_by_id(engine, source_id, WORKPLACE, codebase)
         if not raw:
-            missing.append(source_id)
-            continue
-        raws.append(raw)
-    return raws, missing
+            issues.append(_not_found(source_id))
+        elif _detail(raw, codebase, "workplace").get("workplaceEid") != source_id:
+            issues.append(_retry_issue(source_id, "Missing or inconsistent workplace detail"))
+        else:
+            raws.append(raw)
+    return raws, issues
 
 
 def _relation_allow_set(raws: list[dict]) -> set[str]:
@@ -737,125 +750,116 @@ def _relation_allow_set(raws: list[dict]) -> set[str]:
     return allow
 
 
-def _composed_hcps(engine, codebase: str, rows: list[dict]) -> tuple[list[dict], list[str], set[str]]:
-    """Contact rows for the failed individuals, each read through its main activity.
+def _composed_hcps(engine, codebase: str, rows: list[dict]) -> tuple[list[dict], list[dict], set[str]]:
+    """Read contacts via their activities. Check workplace membership once for the batch."""
+    ids = list(dict.fromkeys(row["source_id"] for row in rows))
+    engine._lookup_contacts_bulk(ids)
+    candidates: dict[str, list[dict]] = {}
+    issues: list[dict] = []
+    workplaces: set[str] = set()
+    for eid in ids:
+        if eid in engine._retired_contact_eids:
+            issues.append(_retry_issue(eid, "Contact was retired from the contract", retryable=False))
+            continue
+        try:
+            matches = engine.onekey.search(
+                ACTIVITY, [search_field("activity.individualEid", eid, EXACT)],
+                cod_base=codebase, result_size=20, is_in_contract=True, require_complete=True,
+            )
+        except OneKeyAPIResponseError as exc:
+            if exc.status != "TRUNCATED":
+                raise
+            issues.append(_retry_issue(eid, "Incomplete activity search"))
+            continue
+        if not matches:
+            issues.append(_not_found(eid))
+            continue
+        valid = []
+        for match in matches:
+            activity = _detail(match, codebase, "activity")
+            workplace = activity.get("workplaceEid")
+            if (activity.get("individualEid") == eid and isinstance(workplace, str) and workplace
+                    and isinstance(activity.get("activityEid"), str) and activity["activityEid"]):
+                valid.append(match)
+                workplaces.add(workplace)
+        if not valid:
+            issues.append(_retry_issue(eid, "No matching activity in the contract"))
+            continue
+        candidates[eid] = valid
 
-    OneKey refuses a search by individual id outside the US (HTTP 400,
-    OKWS-3007), so the individual comes embedded in its activity read by id,
-    which carries its full detail. As in the full sync, only an active
-    activity at a contracted workplace places the contact; an individual
-    without one is written with its department, hospital and group left as
-    they are, and only updated, never created, when none of its activities
-    is at a contracted workplace (_main_activity). Returns the rows, the
-    individuals OneKey no longer has, and the update-only individuals.
-    """
+    contracted = engine._eligible_accounts(workplaces) if workplaces else set()
     composed = []
-    missing = []
     update_only: set[str] = set()
-    seen = set()
-    for row in rows:
-        individual_eid = row["source_id"]
-        if individual_eid in seen:
+    for eid, matches in candidates.items():
+        eligible = [m for m in matches if m["activity"].get("workplaceEid") in contracted]
+        placing = main_activity_by_individual(eligible, active=engine._active_activity).get(eid)
+        chosen = placing or main_activity_by_individual(matches)[eid]
+        activity = chosen["activity"]
+        activity_eid = activity["activityEid"]
+        workplace_eid = activity["workplaceEid"]
+        record = _get_by_id(engine, activity_eid, ACTIVITY, codebase)
+        individual = _detail(record, codebase, "individual")
+        full = _detail(record, codebase, "activity")
+        surname = individual.get("lastName")
+        if (
+            full.get("activityEid") != activity_eid
+            or full.get("individualEid") != eid or individual.get("individualEid") != eid
+            or full.get("workplaceEid") != workplace_eid
+            or not isinstance(surname, str) or not surname.strip()
+            or engine._active_activity(activity) != engine._active_activity(full)
+        ):
+            issues.append(_retry_issue(eid, "Missing or inconsistent activity detail"))
             continue
-        seen.add(individual_eid)
-        # Stop at the first missing piece: each lookup is another OneKey call.
-        record, placing, contracted = _main_activity(engine, codebase, individual_eid)
-        individual = (record or {}).get("individual") or {}
-        if not individual.get("individualEid"):
-            missing.append(individual_eid)
-            continue
-        if not contracted:
-            update_only.add(individual_eid)
-        # The record-level fields the full sync reads from the INDIVIDUAL row;
-        # the embedded individual carries its own privacy flag.
-        individual_record = {
+
+        person = {
             "individual": individual,
-            "codBase": record.get("codBase") or codebase,
+            "codBase": codebase,
             "country": record.get("country"),
-            "isPrivacyLaw": (
-                individual["isPrivacyLaw"]
-                if individual.get("isPrivacyLaw") is not None
-                else record.get("isPrivacyLaw")
-            ),
+            "isPrivacyLaw": (individual["isPrivacyLaw"] if individual.get("isPrivacyLaw") is not None
+                             else record.get("isPrivacyLaw")),
         }
+        if not eligible:
+            update_only.add(eid)
         if not placing:
-            composed.append(compose_hcp_result(individual_record))
+            composed.append(compose_hcp_result(person))
             continue
-        workplace_eid = (record.get("activity") or {}).get("workplaceEid")
-        workplace = (
-            _get_by_id(engine, workplace_eid, WORKPLACE, codebase) if workplace_eid else None
-        )
-        if not workplace:
-            missing.append(individual_eid)
+        workplace = _get_by_id(engine, workplace_eid, WORKPLACE, codebase)
+        if _detail(workplace, codebase, "workplace").get("workplaceEid") != workplace_eid:
+            issues.append(_retry_issue(eid, "Missing or inconsistent workplace detail"))
             continue
-        composed.append(compose_hcp_result(individual_record, record, workplace))
-    return composed, missing, update_only
+        composed.append(compose_hcp_result(person, record, workplace))
+    return composed, issues, update_only
 
 
-def _main_activity(engine, codebase: str, individual_eid: str) -> tuple[dict | None, bool, bool]:
-    """The individual's main activity read by id, whether it places the contact,
-    and whether any of its activities is at a contracted workplace.
-
-    A contracted workplace is an account that exists and that the
-    out-of-contract cleanup did not retire, as in a delta (_admit_known).
-    Prefers an active activity at one, marked main, then any such one.
-    Without one it returns another activity, for the individual it embeds,
-    and False.
-    """
-    matches = engine.onekey.search(
-        ACTIVITY,
-        [search_field("activity.individualEid", individual_eid, EXACT)],
-        cod_base=codebase,
-        result_size=20,
-    )
-    if not matches:
-        return None, False, False
-    workplaces = {
-        str((match.get("activity") or {}).get("workplaceEid"))
-        for match in matches
-        if (match.get("activity") or {}).get("workplaceEid")
-    }
-    contracted = (
-        set(engine._lookup_accounts_bulk(workplaces)) - engine._retired_account_eids
-        if workplaces
-        else set()
-    )
-    active = getattr(engine, "_active_activity", None) or (lambda activity: True)
-    placing = main_activity_by_individual(
-        matches,
-        active=lambda activity: active(activity) and str(activity.get("workplaceEid")) in contracted,
-    )
-    chosen = placing.get(individual_eid) or main_activity_by_individual(matches).get(individual_eid)
-    if chosen is None:
-        return None, False, False
-    activity_eid = (chosen.get("activity") or {}).get("activityEid")
-    full = _get_by_id(engine, activity_eid, ACTIVITY, codebase) if activity_eid else None
-    in_contract = any(
-        str((match.get("activity") or {}).get("workplaceEid")) in contracted for match in matches
-    )
-    return full or chosen, individual_eid in placing, in_contract
-
-
-def _activities(engine, codebase: str, rows: list[dict]) -> tuple[list[dict], list[str]]:
+def _activities(engine, codebase: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
     packets = []
-    missing = []
-    seen = set()
-    for row in rows:
-        source_id = row["source_id"]
-        if source_id in seen:
-            continue
-        seen.add(source_id)
+    issues = []
+    for source_id in dict.fromkeys(row["source_id"] for row in rows):
         raw = _get_by_id(engine, source_id, ACTIVITY, codebase)
+        activity = _detail(raw, codebase, "activity")
         if not raw:
-            missing.append(source_id)
-            continue
-        activity = raw.get("activity") or {}
-        if activity.get("workplaceEid"):
-            engine._contracted_workplace_eids.add(str(activity["workplaceEid"]))
-        if activity.get("individualEid"):
-            engine._contracted_individual_eids.add(str(activity["individualEid"]))
-        packets.append(raw)
-    return packets, missing
+            issues.append(_not_found(source_id))
+        elif (activity.get("activityEid") != source_id
+              or not isinstance(activity.get("workplaceEid"), str)
+              or not isinstance(activity.get("individualEid"), str)):
+            issues.append(_retry_issue(source_id, "Missing or inconsistent activity detail"))
+        else:
+            packets.append(raw)
+    workplaces = engine._eligible_accounts({p["activity"].get("workplaceEid") for p in packets})
+    contacts = engine._eligible_contacts({p["activity"].get("individualEid") for p in packets})
+    engine._contracted_workplace_eids.update(workplaces)
+    engine._contracted_individual_eids.update(contacts)
+    eligible = []
+    for packet in packets:
+        activity = packet["activity"]
+        if activity.get("workplaceEid") in workplaces and activity.get("individualEid") in contacts:
+            eligible.append(packet)
+        else:
+            retired = (activity["workplaceEid"] in engine._retired_account_eids
+                       or activity["individualEid"] in engine._retired_contact_eids)
+            reason = "Activity endpoint retired from contract" if retired else "Account or contact not found"
+            issues.append(_retry_issue(activity["activityEid"], reason, retryable=not retired))
+    return eligible, issues
 
 
 def _matching_failure(row: dict, failures: list[dict]) -> dict | None:

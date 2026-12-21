@@ -110,7 +110,7 @@ def sync_sample(
             raws, allowed_workplace_eids=allow
         )
 
-        results["contacts"] = engine._sync_hcps(codebase, composed=activities)
+        results["contacts"] = engine._sync_hcps(codebase, composed=activities, authoritative=False)
         results["activity_affiliations"] = engine._sync_activity_affiliations(
             activities
         )

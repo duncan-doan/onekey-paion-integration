@@ -68,7 +68,7 @@ def iter_workplaces(client: OneKeyClient, codebase: str):
         try:
             for record in client.iter_population(cod_base=codebase, page_size=500):
                 if (record.get("entityType") or "").upper() == "WORKPLACE":
-                    yield flatten_hco(record)
+                    yield flatten_hco(record, authoritative=True)
             return
         except OneKeyRateLimitError:
             attempts += 1

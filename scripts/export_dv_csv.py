@@ -331,7 +331,7 @@ def build(codebase: str, out_dir: Path) -> dict:
     accounts = EntityCsv(config, "account")
     flat_hcos = []
     for eid, record in workplaces.items():
-        flat = flatten_hco(record)
+        flat = flatten_hco(record, authoritative=True)
         flat_hcos.append(flat)
         workplace = record.get("workplace") or {}
         names[eid] = workplace.get("officialName") or workplace.get("usualName") or ""
@@ -431,7 +431,7 @@ def build(codebase: str, out_dir: Path) -> dict:
             skipped["workplace_not_in_population"] += 1
             continue
         composed = compose_hcp_result(individuals[ind], activity_record, workplaces[wp_eid])
-        flat = flatten_hcp(composed)
+        flat = flatten_hcp(composed, authoritative=True)
         check = validator.validate_source_record(flat, "contact")
         contacts.add(
             transformer.transform_hcp(flat),

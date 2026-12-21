@@ -1535,6 +1535,35 @@ def test_skip_unchanged_leaves_records_that_already_match():
     assert [t["accountid"] for t in targets] == ["acc-2"]
 
 
+def test_bulk_rpps_updates_only_changed_or_removed_ids():
+    client = make_client([
+        FakeResponse(200, {"value": [
+            {"ts_externalid": "WFRI1", "contactid": "c1", "ts_rpps": "01234567890"},
+            {"ts_externalid": "WFRI2", "contactid": "c2", "ts_rpps": None},
+            {"ts_externalid": "WFRI3", "contactid": "c3", "ts_rpps": "01234567891"},
+            {"ts_externalid": "WFRI4", "contactid": "c4", "ts_rpps": None},
+        ]}),
+        FakeResponse(204),
+    ])
+    skipped = set()
+    client.bulk_upsert_by_field(
+        "contacts", "ts_externalid", [
+            {"ts_externalid": "WFRI1", "ts_rpps": "01234567890"},
+            {"ts_externalid": "WFRI2", "ts_rpps": None},
+            {"ts_externalid": "WFRI3", "ts_rpps": None},
+            {"ts_externalid": "WFRI4", "ts_rpps": "01234567892"},
+        ], skip_unchanged=True, skipped=skipped, fallback_on_error=False,
+    )
+
+    assert skipped == {"WFRI1", "WFRI2"}
+    lookup, update = client._session.calls
+    assert "ts_rpps" in lookup["params"]["$select"].split(",")
+    assert "UpdateMultiple" in update["url"]
+    assert {row["contactid"]: row["ts_rpps"] for row in update["json"]["Targets"]} == {
+        "c3": None, "c4": "01234567892",
+    }
+
+
 def test_a_bind_by_alternate_key_is_always_written():
     client = make_client([
         FakeResponse(200, {"value": [stored("W1", "acc-1", "Same")]}),

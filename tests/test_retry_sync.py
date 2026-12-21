@@ -82,6 +82,17 @@ class Engine:
         self._contracted_workplace_eids = set()
         self._contracted_individual_eids = set()
         self.calls = []
+        self._retired_contact_eids = set()
+        self._retired_account_eids = set()
+
+    _eligible_accounts = DynamicSyncEngine._eligible_accounts
+    _eligible_contacts = DynamicSyncEngine._eligible_contacts
+
+    def _lookup_accounts_bulk(self, ids):
+        return {eid: f"account-{eid}" for eid in ids}
+
+    def _lookup_contacts_bulk(self, ids):
+        return {eid: f"contact-{eid}" for eid in ids}
 
     _begin_job = DynamicSyncEngine._begin_job
     _checkpoint = DynamicSyncEngine._checkpoint
@@ -945,6 +956,9 @@ class ContactEngine(Engine):
 
     def _sync_hcps(self, codebase, composed=None, update_only=None, **kwargs):
         self.composed.extend(composed or [])
+        for record in composed or []:
+            eid = record["individual"]["individualEid"]
+            self.succeeded_records.add((PHASE_HCP, ENTITY_CONTACT, eid, eid))
         self.update_only |= set(update_only or ())
         return {"processed": len(composed or []), "created": 0, "updated": len(composed or []), "failed": 0}
 
@@ -972,6 +986,39 @@ def test_a_contact_is_retried_through_its_activity_never_by_individual_id():
     assert row["workplace"]["workplaceEid"] == "WUKH1"  # the main activity places it
     assert ("get_by_id", "INDIVIDUAL") not in onekey.calls
     assert summary["success"] is True and summary["resolved"] == 1
+
+
+def test_a_french_retry_keeps_the_individuals_rpps_when_the_activity_is_inactive():
+    record = {
+        "codBase": "WFR",
+        "activity": {"activityEid": "WFRA1", "individualEid": "WFRI1", "workplaceEid": "WFRH1",
+                     "isMainActivity": True, "stateCode": "INA"},
+        "individual": {"individualEid": "WFRI1", "lastName": "Sample",
+                       "externalKeys": {"I8,1": {"value": "01234567890"}}},
+    }
+    engine = ContactEngine(FakeDataverse(), ActivityOneKey([record]), accounts={"WFRH1"})
+    summary = retry_pending_failures(
+        engine, rows=[_row(source_id="WFRI1", codebase="WFR", phase=PHASE_HCP, entity=ENTITY_CONTACT)]
+    )
+    assert summary["resolved"] == 1
+    [row] = engine.composed
+    assert row["codBase"] == "WFR"
+    assert row["individual"]["externalKeys"] == record["individual"]["externalKeys"]
+    assert row["workplace"] == {}
+
+
+@pytest.mark.parametrize("missing", ["activity", "individual"])
+def test_a_contact_retry_without_an_individual_never_reports_a_write(missing):
+    record = _activity_record("WUKA1", "WUKH1", True)
+    del record["individual"]
+    onekey = ActivityOneKey([] if missing == "activity" else [record])
+    engine = ContactEngine(FakeDataverse(), onekey)
+    summary = retry_pending_failures(
+        engine, rows=[_row(source_id="WUKI1", phase=PHASE_HCP, entity=ENTITY_CONTACT)]
+    )
+    assert engine.composed == []
+    assert summary["resolved"] == 0
+    assert ("get_by_id", "WORKPLACE") not in onekey.calls
 
 
 def test_a_contact_with_only_inactive_activities_is_retried_without_placement():
@@ -1029,3 +1076,169 @@ def test_an_outage_during_a_retry_does_not_spend_the_rows_attempts():
     assert summary["success"] is False and summary["pending"] == 1
     final = _failure_updates(dataverse)[-1][2]
     assert (final["ts_retrystatus"], final["ts_attemptcount"]) == (RETRY_PENDING, 4)
+
+
+def _contact_row(number=1):
+    return _row(record_id=f"f-{number}", source_id=f"WUKI{number}", phase=PHASE_HCP, entity=ENTITY_CONTACT)
+
+
+@pytest.mark.parametrize("change", [
+    {"activity": {"activityEid": "WUKA9"}},
+    {"activity": {"individualEid": "WUKI9"}},
+    {"activity": {"workplaceEid": "WUKH9"}},
+    {"individual": {"individualEid": "WUKI9"}},
+    {"individual": {"lastName": ""}},
+    {"individual": {"lastName": "   "}},
+    {"individual": {"isInContract": False}},
+    {"activity": {"isInContract": False}},
+    {"individual": ["malformed"]},
+    {"codBase": "WFR"},
+    {"isInContract": False},
+    None,
+])
+def test_retry_requires_matching_detail_even_when_search_includes_a_person(change):
+    class InconsistentOneKey(ActivityOneKey):
+        def search(self, *args, **kwargs):
+            assert kwargs["is_in_contract"] and kwargs["require_complete"]
+            return list(self.activities.values())
+
+        def get_by_id(self, eid, entity_type, cod_base=None):
+            if change is None:
+                return None
+            record = self.activities[eid].copy()
+            for key, value in change.items():
+                record[key] = {**record[key], **value} if isinstance(value, dict) else value
+            return record
+
+    onekey = InconsistentOneKey([_activity_record("WUKA1", "WUKH1", True)])
+    engine = ContactEngine(FakeDataverse(), onekey)
+    result = retry_pending_failures(engine, rows=[_contact_row()])
+    assert engine.composed == []
+    assert result["pending"] == 1 and result["resolved"] == 0
+
+
+def test_retired_contact_is_not_reactivated_on_retry(tmp_path):
+    from test_dynamic_sync import OUT_OF_CONTRACT, KnownDataverse, _engine
+
+    db = KnownDataverse(contacts={"WUKI1"}, accounts={"WUKH1"})
+    db.rows["contacts"]["WUKI1"].update(statecode=1, ts_substatus=OUT_OF_CONTRACT)
+    engine, _ = _engine(tmp_path, db)
+    engine.onekey = ActivityOneKey([_activity_record("WUKA1", "WUKH1", True)])
+    result = retry_pending_failures(engine, rows=[_contact_row()])
+    assert result["ignored"] == 1 and not db.contacts()
+    assert engine.onekey.calls == []
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_update_only_retry_requires_confirmation_of_a_contact_write(tmp_path, exists):
+    from test_dynamic_sync import UpdateOnlyAwareDataverse, _engine
+
+    db = UpdateOnlyAwareDataverse(contacts={"WUKI1"} if exists else set())
+    engine, _ = _engine(tmp_path, db)
+    engine.onekey = ActivityOneKey([_activity_record("WUKA1", "WUKH1", True)])
+    result = retry_pending_failures(engine, rows=[_contact_row()])
+    assert result["resolved"] == int(exists)
+    assert result["pending"] == int(not exists)
+    assert ("WUKI1" in db.contacts()) == exists
+
+
+def test_retry_batches_workplace_membership_across_one_hundred_people(tmp_path):
+    from test_dynamic_sync import KnownDataverse, _engine
+
+    records = []
+    for number in range(100):
+        record = _activity_record(f"WUKA{number}", f"WUKH{number}", True)
+        record["individual"]["individualEid"] = record["activity"]["individualEid"] = f"WUKI{number}"
+        records.append(record)
+    accounts = {record["activity"]["workplaceEid"] for record in records}
+    db = KnownDataverse(accounts=accounts)
+    engine, _ = _engine(tmp_path, db)
+    engine.onekey = ActivityOneKey(records)
+    result = retry_pending_failures(engine, rows=[_contact_row(i) for i in range(100)])
+    assert result["resolved"] == len(db.contacts()) == 100
+    assert [set(ids) for table, ids in db.lookups if table == "accounts"] == [accounts]
+
+
+def test_a_truncated_search_leaves_just_that_contact_pending():
+    from onekey.exceptions import OneKeyAPIResponseError
+
+    class TruncatedOneKey(ActivityOneKey):
+        def search(self, entity_type, fields, **kwargs):
+            if fields[0]["values"] == ["WUKI2"]:
+                raise OneKeyAPIResponseError("incomplete", status="TRUNCATED")
+            return super().search(entity_type, fields, **kwargs)
+
+    engine = ContactEngine(FakeDataverse(), TruncatedOneKey([_activity_record("WUKA1", "WUKH1", True)]))
+    result = retry_pending_failures(engine, rows=[_contact_row(2), _contact_row(1)])
+    assert result["success"] and result["resolved"] == result["pending"] == 1
+    assert [row["individual"]["individualEid"] for row in engine.composed] == ["WUKI1"]
+
+
+@pytest.mark.parametrize("retired", ["contacts", "accounts", None])
+def test_activity_retry_admits_only_known_nonretired_endpoints(tmp_path, retired):
+    from test_dynamic_sync import OUT_OF_CONTRACT, KnownDataverse, _engine
+
+    db = KnownDataverse(contacts={"WUKI1"}, accounts={"WUKH1"})
+    if retired:
+        [row] = db.rows[retired].values()
+        row.update(statecode=1, ts_substatus=OUT_OF_CONTRACT)
+    engine, _ = _engine(tmp_path, db)
+    engine._contracted_workplace_eids.add("WUKH2")
+    engine.onekey = ActivityOneKey([_activity_record("WUKA1", "WUKH1", True)])
+    result = retry_pending_failures(engine, rows=[
+        _row(source_id="WUKA1", phase=PHASE_HCP_ACTIVITY, entity=ENTITY_AFFILIATION)
+    ])
+    assert result["resolved"] == int(retired is None)
+    assert (("ts_affiliations", "WUKA1") in db.records) == (retired is None)
+
+
+@pytest.mark.parametrize("mode", ["mismatch", "retired"])
+def test_workplace_retries_distinguish_retirement_from_invalid_detail(mode):
+    class WrongWorkplace(FakeOneKey):
+        def get_by_id(self, eid, entity_type, cod_base=None):
+            assert mode != "retired"
+            return super().get_by_id("WUKH9", entity_type, cod_base)
+
+    engine = Engine(FakeDataverse(), onekey=WrongWorkplace())
+    if mode == "retired":
+        engine._retired_account_eids.add("WUKH1")
+    result = retry_pending_failures(engine, rows=[_row(source_id="WUKH1")])
+    assert engine.calls == []
+    assert result["ignored" if mode == "retired" else "pending"] == 1
+    message = _failure_updates(engine.dataverse)[-1][2]["ts_errormessage"]
+    assert ("retired" if mode == "retired" else "inconsistent") in message
+
+
+@pytest.mark.parametrize("mode", ["missing", "mismatch", "unknown_account"])
+def test_an_activity_is_not_resolved_without_valid_detail_and_both_endpoints(tmp_path, mode):
+    from test_dynamic_sync import KnownDataverse, _engine
+
+    db = KnownDataverse(contacts={"WUKI1"})
+    engine, _ = _engine(tmp_path, db)
+    record = _activity_record("WUKA1", "WUKH1", True)
+    engine.onekey = ActivityOneKey([] if mode == "missing" else [record])
+    if mode == "mismatch":
+        record["activity"]["activityEid"] = "WUKA2"
+    result = retry_pending_failures(engine, rows=[
+        _row(source_id="WUKA1", phase=PHASE_HCP_ACTIVITY, entity=ENTITY_AFFILIATION)
+    ])
+    assert result["ignored" if mode == "missing" else "pending"] == 1
+    assert not db.upserts
+
+
+@pytest.mark.parametrize("mode", ["search", "workplace"])
+def test_inconsistent_search_or_workplace_detail_does_not_move_a_contact(mode):
+    class InconsistentPlacement(ActivityOneKey):
+        def search(self, *args, **kwargs):
+            if mode == "search":
+                return [{"activity": {"individualEid": "WUKI9"}}]
+            return super().search(*args, **kwargs)
+
+        def get_by_id(self, eid, entity_type, cod_base=None):
+            if entity_type == "WORKPLACE":
+                return {"workplace": {"workplaceEid": "WUKH9"}}
+            return super().get_by_id(eid, entity_type, cod_base)
+
+    engine = ContactEngine(FakeDataverse(), InconsistentPlacement([_activity_record("WUKA1", "WUKH1", True)]))
+    result = retry_pending_failures(engine, rows=[_contact_row()])
+    assert result["pending"] == 1 and engine.composed == []

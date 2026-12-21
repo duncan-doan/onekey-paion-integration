@@ -54,3 +54,9 @@ CON-ADR-003,Dataverse,customeraddress,line1,max_length,250,truncate,Street addre
 CON-ADR-004,Dataverse,customeraddress,city,max_length,80,truncate,City
 CON-ADR-005,Dataverse,customeraddress,postalcode,max_length,20,truncate,Postal/ZIP code
 CON-ADR-006,Dataverse,customeraddress,country,max_length,80,truncate,Country
+# National IDs are never truncated. A bad value leaves the stored ID alone.
+CON-ACC-018,Dataverse,account,ts_finess,identifier,alphanumeric,warn,Site FINESS
+CON-ACC-019,Dataverse,account,ts_finesslegal,identifier,alphanumeric,warn,Legal FINESS
+CON-ACC-020,Dataverse,account,ts_siret,identifier,digits:14,warn,SIRET
+CON-ACC-021,Dataverse,account,ts_cipcode,identifier,alphanumeric,warn,CIP
+CON-HCP-RPPS,Dataverse,contact,ts_rpps,identifier,digits:11,warn,RPPS

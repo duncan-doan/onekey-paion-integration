@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -32,7 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from dataverse import DataverseClient, DataverseConfig
 from onekey import OneKeyClient, OneKeyConfig, OneKeySession
 from integration import (
-    create_sync_engine,
+    DynamicSyncEngine,
+    MappingConfig,
     load_mapping_config,
     setup_logging,
     MappingValidator,
@@ -41,6 +43,7 @@ from integration.job_trace import TRIGGER_BY_NAME
 from integration.retry_sync import resolve_pending_for_ids
 from integration.scheduled_sync import delta_window
 from integration.env import load_env
+from scripts._country_jobs import run_country_jobs
 
 
 def parse_args():
@@ -219,13 +222,6 @@ def main():
 
     load_env()
 
-    codebases = [c.strip().upper() for c in args.codbase.split(",") if c.strip()]
-    sync_addresses = not args.skip_address
-    sync_hierarchy = not args.skip_hierarchy
-    sync_hco_relations = not args.skip_relations
-    sync_activity_affiliations = not args.skip_activity_affiliations
-    sync_picklists = not args.skip_picklists
-
     config_dir = Path(args.config_dir) if args.config_dir else None
     try:
         config = load_mapping_config(config_dir)
@@ -233,8 +229,8 @@ def main():
             "Loaded mapping configuration from %s",
             config_dir or "default location",
         )
-    except FileNotFoundError as e:
-        logger.error("Configuration not found: %s", e)
+    except (FileNotFoundError, ValueError) as e:
+        logger.error("Cannot load mapping configuration: %s", e)
         return 1
 
     if args.validate_only:
@@ -263,145 +259,154 @@ def main():
         logger.info("DRY RUN MODE - No Dataverse writes")
         dataverse = MockDataverse()
 
-    engine = create_sync_engine(
-        onekey, dataverse, args.config_dir, bulk_batch_size=args.bulk_batch_size
-    )
+    try:
+        return run_country_jobs(
+            args.codbase, lambda country: _run_country(args, country, onekey, dataverse, config)
+        )
+    finally:
+        onekey.close()
+        if hasattr(dataverse, "close"):
+            dataverse.close()
+
+
+def _run_country(
+    args: argparse.Namespace, country: str, onekey: OneKeyClient,
+    dataverse: DataverseClient | MockDataverse, config: MappingConfig,
+) -> int:
+    with closing(DynamicSyncEngine(onekey, dataverse, config, bulk_batch_size=args.bulk_batch_size)) as engine:
+        return _run_engine(args, country, engine)
+
+
+def _run_engine(args: argparse.Namespace, country: str, engine: DynamicSyncEngine) -> int:
+    logger = logging.getLogger(__name__)
+    codebases = [country]
+    sync_addresses = not args.skip_address
+    sync_hierarchy = not args.skip_hierarchy
+    sync_hco_relations = not args.skip_relations
+    sync_activity_affiliations = not args.skip_activity_affiliations
+    sync_picklists = not args.skip_picklists
+
     engine.tracer.trigger = TRIGGER_BY_NAME[args.trigger]
     engine.tracer.retry_of_job_id = args.retry_of_job
     engine.tracer.retry = bool(args.retry_of_job)
 
-    try:
-        if args.delta:
-            date_from = args.date_from
-            date_to = args.date_to or datetime.now().strftime("%Y-%m-%d")
-            if not date_from and not args.dry_run:
-                # Where the scheduler would start: the end of the windows the
-                # jobs read without a gap. A local file or "yesterday" could
-                # move past days nobody read. Several countries start at the
-                # earliest of theirs; reading an overlap again is safe.
-                date_from = min(delta_window(dataverse, [cb])[0] for cb in codebases)
-                logger.info("Delta starts where the last covering jobs stopped: %s", date_from)
-            elif not date_from:
-                # A dry run has no Dataverse to read the jobs from.
-                yesterday = datetime.now() - timedelta(days=1)
-                date_from = yesterday.strftime("%Y-%m-%d")
-
-            logger.info("Starting delta sync: %s to %s", date_from, date_to)
-            result = engine.sync_delta(
+    if args.delta:
+        date_from = args.date_from
+        if not date_from and args.dry_run:
+            date_from = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+        date_from, date_to = delta_window(
+            engine.dataverse, codebases, date_from=date_from,
+            date_to=args.date_to or datetime.now().strftime("%Y-%m-%d"),
+        )
+        logger.info("Starting delta sync: %s to %s", date_from, date_to)
+        result = engine.sync_delta(
+            codebases=codebases,
+            date_from=date_from,
+            date_to=date_to,
+            dry_run=args.dry_run,
+            sync_addresses=sync_addresses,
+            sync_hierarchy=sync_hierarchy,
+            sync_hco_relations=sync_hco_relations,
+            sync_activity_affiliations=sync_activity_affiliations,
+            sync_picklists=sync_picklists,
+        )
+    else:
+        if args.affiliations_only:
+            logger.info(
+                "Starting affiliations-only sync (contracted IDs) for: %s",
+                ", ".join(codebases),
+            )
+            result = engine.sync_affiliations_only(
                 codebases=codebases,
-                date_from=f"{date_from}T00:00:00Z"
-                if "T" not in date_from
-                else date_from,
-                date_to=f"{date_to}T23:59:59Z" if "T" not in date_to else date_to,
+                max_records=args.max_records,
                 dry_run=args.dry_run,
+            )
+        else:
+            logger.info("Starting full sync for: %s", ", ".join(codebases))
+            result = engine.sync_full(
+                codebases=codebases,
+                max_records=args.max_records,
+                dry_run=args.dry_run,
+                hco_only=args.hco_only,
+                hcp_only=args.hcp_only,
                 sync_addresses=sync_addresses,
                 sync_hierarchy=sync_hierarchy,
                 sync_hco_relations=sync_hco_relations,
                 sync_activity_affiliations=sync_activity_affiliations,
                 sync_picklists=sync_picklists,
             )
-        else:
-            if args.affiliations_only:
-                logger.info(
-                    "Starting affiliations-only sync (contracted IDs) for: %s",
-                    ", ".join(codebases),
-                )
-                result = engine.sync_affiliations_only(
-                    codebases=codebases,
-                    max_records=args.max_records,
-                    dry_run=args.dry_run,
-                )
-            else:
-                logger.info("Starting full sync for: %s", ", ".join(codebases))
-                result = engine.sync_full(
-                    codebases=codebases,
-                    max_records=args.max_records,
-                    dry_run=args.dry_run,
-                    hco_only=args.hco_only,
-                    hcp_only=args.hcp_only,
-                    sync_addresses=sync_addresses,
-                    sync_hierarchy=sync_hierarchy,
-                    sync_hco_relations=sync_hco_relations,
-                    sync_activity_affiliations=sync_activity_affiliations,
-                    sync_picklists=sync_picklists,
-                )
 
-        # As the scheduled runs do: pending failures of IDs this run wrote are
-        # resolved, unless it paused (the part that finishes resolves them).
-        if result.get("success") and not result.get("paused") and not args.dry_run:
-            resolved = resolve_pending_for_ids(
-                engine.dataverse, engine.succeeded_ids, exclude_job_guid=engine.tracer.job_guid,
-                succeeded_records=engine.succeeded_records,
-                failed_records=engine.tracer.recent_failures,
-            )
-            logger.info("Pending failures resolved by this run: %d", resolved)
+    # As the scheduled runs do: pending failures of IDs this run wrote are
+    # resolved, unless it paused (the part that finishes resolves them).
+    if result.get("success") and not result.get("paused") and not args.dry_run:
+        resolved = resolve_pending_for_ids(
+            engine.dataverse, engine.succeeded_ids, exclude_job_guid=engine.tracer.job_guid,
+            succeeded_records=engine.succeeded_records,
+            failed_records=engine.tracer.recent_failures,
+        )
+        logger.info("Pending failures resolved by this run: %d", resolved)
 
-        print("\n" + "=" * 60)
-        print("SYNC SUMMARY")
-        print("=" * 60)
-        print(f"Success: {result.get('success', False)}")
-        if result.get("job_id"):
-            print(f"Job ID:  {result['job_id']} ({result.get('trace_status', '')})")
-        print(f"Codebases: {', '.join(codebases)}")
-        if result.get("mode") == "affiliations_only":
-            print("Mode: affiliations-only (contracted IDs)")
-        else:
-            print(
-                f"Phases: picklists={'on' if sync_picklists else 'off'} "
-                f"address={'on' if sync_addresses else 'off'} "
-                f"hierarchy={'on' if sync_hierarchy else 'off'} "
-                f"hco_relations={'on' if sync_hco_relations else 'off'} "
-                f"activity_aff={'on' if sync_activity_affiliations else 'off'}"
-            )
-
-        if result.get("picklists"):
-            print(f"\nPicklists: {len(result['picklists'])} type(s) processed")
-
-        _print_entity("Accounts", result.get("accounts"))
-        _print_entity("Addresses (customeraddress)", result.get("addresses"))
-
-        hier = result.get("hierarchy") or {}
-        if hier:
-            print("\nHierarchy:")
-            print(f"  Edges:           {hier.get('edges', 0)}")
-            print(f"  Linked:          {hier.get('linked', 0)}")
-            print(f"  Already linked:  {hier.get('already_linked', 0)}")
-            print(f"  Missing child:   {hier.get('missing_child', 0)}")
-            print(f"  Missing parent:  {hier.get('missing_parent', 0)}")
-            print(f"  Failed:          {hier.get('failed', 0)}")
-
-        _print_entity("Affiliations (HCO-HCO)", result.get("affiliations"))
-        _print_entity(
-            "Affiliations (HCP-HCO activity)",
-            result.get("activity_affiliations"),
+    print("\n" + "=" * 60)
+    print("SYNC SUMMARY")
+    print("=" * 60)
+    print(f"Success: {result.get('success', False)}")
+    if result.get("job_id"):
+        print(f"Job ID:  {result['job_id']} ({result.get('trace_status', '')})")
+    print(f"Codebases: {', '.join(codebases)}")
+    if result.get("mode") == "affiliations_only":
+        print("Mode: affiliations-only (contracted IDs)")
+    else:
+        print(
+            f"Phases: picklists={'on' if sync_picklists else 'off'} "
+            f"address={'on' if sync_addresses else 'off'} "
+            f"hierarchy={'on' if sync_hierarchy else 'off'} "
+            f"hco_relations={'on' if sync_hco_relations else 'off'} "
+            f"activity_aff={'on' if sync_activity_affiliations else 'off'}"
         )
 
-        _print_entity("Contacts", result.get("contacts"))
+    if result.get("picklists"):
+        print(f"\nPicklists: {len(result['picklists'])} type(s) processed")
 
-        if result.get("by_process_code"):
-            pc = result["by_process_code"]
-            print(f"\nCDC processCode: I={pc.get('I', 0)} U={pc.get('U', 0)} R={pc.get('R', 0)}")
+    _print_entity("Accounts", result.get("accounts"))
+    _print_entity("Addresses (customeraddress)", result.get("addresses"))
 
-        gaps = result.get("picklist_gaps") or 0
-        if gaps:
-            print(f"\nPicklist gaps: {gaps}")
-            if result.get("picklist_gap_report"):
-                print(f"  Report: {result['picklist_gap_report']}")
+    hier = result.get("hierarchy") or {}
+    if hier:
+        print("\nHierarchy:")
+        print(f"  Edges:           {hier.get('edges', 0)}")
+        print(f"  Linked:          {hier.get('linked', 0)}")
+        print(f"  Already linked:  {hier.get('already_linked', 0)}")
+        print(f"  Missing child:   {hier.get('missing_child', 0)}")
+        print(f"  Missing parent:  {hier.get('missing_parent', 0)}")
+        print(f"  Failed:          {hier.get('failed', 0)}")
 
-        if result.get("errors"):
-            print(f"\nErrors: {len(result['errors'])}")
-            for error in result["errors"][:5]:
-                print(f"  - {error}")
-            if len(result["errors"]) > 5:
-                print(f"  ... and {len(result['errors']) - 5} more")
+    _print_entity("Affiliations (HCO-HCO)", result.get("affiliations"))
+    _print_entity(
+        "Affiliations (HCP-HCO activity)",
+        result.get("activity_affiliations"),
+    )
 
-        print("=" * 60)
-        return 0 if result.get("success") else 1
+    _print_entity("Contacts", result.get("contacts"))
 
-    finally:
-        onekey.close()
-        if hasattr(dataverse, "close"):
-            dataverse.close()
+    if result.get("by_process_code"):
+        pc = result["by_process_code"]
+        print(f"\nCDC processCode: I={pc.get('I', 0)} U={pc.get('U', 0)} R={pc.get('R', 0)}")
+
+    gaps = result.get("picklist_gaps") or 0
+    if gaps:
+        print(f"\nPicklist gaps: {gaps}")
+        if result.get("picklist_gap_report"):
+            print(f"  Report: {result['picklist_gap_report']}")
+
+    if result.get("errors"):
+        print(f"\nErrors: {len(result['errors'])}")
+        for error in result["errors"][:5]:
+            print(f"  - {error}")
+        if len(result["errors"]) > 5:
+            print(f"  ... and {len(result['errors']) - 5} more")
+
+    print("=" * 60)
+    return 0 if result.get("success") else 1
 
 
 if __name__ == "__main__":
