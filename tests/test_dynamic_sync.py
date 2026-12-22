@@ -529,6 +529,25 @@ def test_a_delta_creates_a_new_contact_only_at_a_known_workplace(tmp_path):
     assert result["unjoined"] == {"activities": 0, "individuals": 2}
 
 
+def test_a_delta_records_new_individuals_it_left_out_for_the_retry(tmp_path):
+    # Left out without a failure row, a new HCP and its activity waited for
+    # the next monthly full sync: nothing retried them.
+    dataverse = KnownDataverse(accounts={"WNLH1"})
+    _delta(tmp_path, dataverse, [
+        _individual("WNLN1", "Known"), _activity("WNLN101", "WNLN1", "WNLH1"),
+        _individual("WNLN2", "Outside"), _activity("WNLN201", "WNLN2", "WNLH9"),
+        _individual("WNLN3", "NoActivity"),
+    ])
+    held = {
+        (row["ts_phase"], row["ts_sourceid"]): row
+        for entity_set, row in dataverse.created if entity_set == FAILURES
+    }
+    assert set(held) == {(PHASE_HCP, "WNLN2"), (PHASE_HCP, "WNLN3"), (PHASE_HCP_ACTIVITY, "WNLN201")}
+    assert all(row["ts_isretryable"] for row in held.values())
+    assert held[(PHASE_HCP_ACTIVITY, "WNLN201")]["ts_entitytype"] == ENTITY_AFFILIATION
+    assert held[(PHASE_HCP, "WNLN2")]["ts_entitytype"] == ENTITY_CONTACT
+
+
 def test_a_delta_with_the_workplace_sets_the_department_and_hospital(tmp_path):
     dataverse = KnownDataverse(contacts={"WNLN1"})
     _delta(tmp_path, dataverse, [

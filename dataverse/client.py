@@ -30,6 +30,11 @@ _GATEWAY_TIMEOUT_STATUSES = frozenset({502, 504})
 # 4xx answers that are about the caller, not the record being written.
 _SERVICE_4XX = frozenset({401, 403, 429})
 
+# A batch at least this large that is rejected record by record has a shared
+# fault. In a smaller one (a quiet delta, a phase's last batch) each record can
+# simply carry its own bad value.
+_SHARED_FAULT_MIN_RECORDS = 10
+
 # POST actions that are safe to repeat: they set the same values again.
 _IDEMPOTENT_ACTIONS = ("UpdateMultiple", "UpsertMultiple")
 MAX_BATCH_OPERATIONS = 1000
@@ -1033,9 +1038,9 @@ class DataverseClient:
                 record (not 401/403/429) is stored here as
                 ``{match_value: error}`` and reported with record_id None,
                 and the other records are still written. When every record
-                of a group of several sent one by one is rejected, the fault
-                is not in the records, and the error is raised. Without it,
-                the first rejected record raises.
+                of a batch of at least 10 sent one by one is rejected, the
+                fault is not in the records, and the error is raised. Without
+                it, the first rejected record raises.
             skip_unchanged: Read the payload's columns with the existence
                 lookup and do not update a record that already holds every
                 value. Lookups compare by the bound id; a bind by alternate
@@ -1172,8 +1177,9 @@ class DataverseClient:
             """Send ``writes`` singly, keeping rejected records in record_errors.
 
             ``batch_size`` is the batch they came from: when none of a batch of
-            several could be written, the cause is a mapping or schema fault
-            shared by every record, so the error is raised.
+            at least _SHARED_FAULT_MIN_RECORDS could be written, the cause is a
+            mapping or schema fault shared by every record, so the error is
+            raised.
             """
             rejected = []
             for index, match_value, payload in writes:
@@ -1183,7 +1189,7 @@ class DataverseClient:
                     if not _rejects_record(exc):
                         raise
                     rejected.append((index, match_value, exc))
-            if batch_size > 1 and len(rejected) == batch_size:
+            if batch_size >= _SHARED_FAULT_MIN_RECORDS and len(rejected) == batch_size:
                 raise rejected[0][2]
             for index, match_value, exc in rejected:
                 logger.warning(

@@ -488,7 +488,12 @@ class JobTracer:
         date_from: str | None = None,
         date_to: str | None = None,
     ) -> None:
-        """Create the job row. Failures here disable tracing for this run."""
+        """Create the job row.
+
+        If that fails, a CLI run carries on untraced. A queued run (run_id
+        set) raises, so the queue delivers it again: untraced, the busy check
+        could not see it and its failure rows would be lost.
+        """
         self._finished = False
         self._pending.clear()
         self._seen.clear()
@@ -520,13 +525,20 @@ class JobTracer:
                 self.job_guid,
             )
         except Exception:
+            self.enabled = False
+            self.job_guid = None
+            if self.run_id:
+                logger.error(
+                    "Could not create integration job %s for run %s; the queue delivers it again",
+                    self.job_id,
+                    self.run_id,
+                )
+                raise
             logger.warning(
                 "Could not create integration job %s; sync will continue without Dataverse trace",
                 self.job_id,
                 exc_info=True,
             )
-            self.enabled = False
-            self.job_guid = None
 
     def record_failure(
         self,

@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 from dataverse.exceptions import DataverseAmbiguousWriteError, DataverseHTTPError
 from integration import job_trace
 from integration.dynamic_sync import DynamicSyncEngine
@@ -396,6 +398,17 @@ def test_trace_errors_do_not_escape():
     tracer.finish({"success": False, "errors": ["down"]}, aborted=True)
     assert dataverse.batches == []
     assert dataverse.updated == []
+
+
+def test_a_queued_run_fails_when_its_job_row_cannot_be_created():
+    # Untraced, a queued run was invisible to the busy check and lost its
+    # failure rows; failing lets the queue deliver it again.
+    dataverse = FakeDataverse(fail_create=True)
+    tracer = JobTracer(dataverse)
+    tracer.run_id = "delta-20261222T000002Z-7"
+    with pytest.raises(DataverseHTTPError, match="down"):
+        tracer.begin(job_type=JOB_DELTA, codebases=["WUK"])
+    assert tracer.enabled is False and tracer.job_guid is None
 
 
 def test_dry_run_skips_dataverse_trace():

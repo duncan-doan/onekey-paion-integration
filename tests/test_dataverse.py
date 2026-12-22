@@ -1360,20 +1360,31 @@ def test_without_record_errors_a_rejected_record_still_raises():
         client.bulk_upsert_by_field("accounts", "accountnumber", NEW_ACCOUNTS)
 
 
-def test_record_errors_raises_when_every_record_of_the_batch_is_rejected():
+def _rejected_one_by_one(count, message):
+    """CreateMultiple rejected, then each of ``count`` records rejected alone."""
+    singles = [FakeResponse(200, {"value": []}), FakeResponse(400, {"error": {"message": message}})]
+    return [FakeResponse(200, {"value": []}), FakeResponse(400, {"error": {"message": "bad batch"}}),
+            *singles * count]
+
+
+def test_record_errors_raises_when_every_record_of_a_large_batch_is_rejected():
     # The same fault on every record is a mapping or schema problem.
-    client = make_client([
-        FakeResponse(200, {"value": []}),
-        FakeResponse(400, {"error": {"message": "bad batch"}}),
-        FakeResponse(200, {"value": []}),
-        FakeResponse(400, {"error": {"message": "no such column"}}),
-        FakeResponse(200, {"value": []}),
-        FakeResponse(400, {"error": {"message": "no such column"}}),
-    ])
+    records = [{"accountnumber": f"A{n}", "name": "a"} for n in range(10)]
+    client = make_client(_rejected_one_by_one(10, "no such column"))
     with pytest.raises(DataverseHTTPError, match="no such column"):
-        client.bulk_upsert_by_field(
-            "accounts", "accountnumber", NEW_ACCOUNTS, record_errors={}
-        )
+        client.bulk_upsert_by_field("accounts", "accountnumber", records, record_errors={})
+
+
+def test_record_errors_keeps_a_small_batch_whose_records_are_each_rejected():
+    # A quiet delta wrote two contacts with their own bad values: raising
+    # failed the whole codebase every delivery until the message was poisoned.
+    rejected = {}
+    client = make_client(_rejected_one_by_one(2, "value too long"))
+    results = client.bulk_upsert_by_field(
+        "accounts", "accountnumber", NEW_ACCOUNTS, record_errors=rejected
+    )
+    assert results == [("A", None, False), ("B", None, False)]
+    assert list(rejected) == ["A", "B"]
 
 
 def test_record_errors_still_raises_a_server_error(monkeypatch):

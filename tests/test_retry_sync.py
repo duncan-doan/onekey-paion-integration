@@ -1288,3 +1288,18 @@ def test_an_update_only_retry_without_a_contact_says_why_and_reads_no_detail(wor
     assert result[status] == 1 and engine.composed == []
     assert message in _failure_updates(engine.dataverse)[-1][2]["ts_errormessage"]
     assert ("get_by_id", "ACTIVITY") not in onekey.calls
+
+
+def test_a_retry_creates_a_held_new_contact_then_its_activity(tmp_path):
+    # A delta left WUKI1 out before its workplace was an account; it is one now.
+    from test_dynamic_sync import KnownDataverse, _engine
+
+    db = KnownDataverse(accounts={"WUKH1"})
+    engine, _ = _engine(tmp_path, db)
+    engine.onekey = ActivityOneKey([_activity_record("WUKA1", "WUKH1", True)])
+    result = retry_pending_failures(engine, rows=[
+        _contact_row(),
+        _row(record_id="f-a", source_id="WUKA1", phase=PHASE_HCP_ACTIVITY, entity=ENTITY_AFFILIATION),
+    ])
+    assert (result["resolved"], result["pending"], result["ignored"]) == (2, 0, 0)
+    assert "WUKI1" in db.contacts() and ("ts_affiliations", "WUKA1") in db.records

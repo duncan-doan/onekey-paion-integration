@@ -2630,7 +2630,7 @@ class DynamicSyncEngine:
         workplace_index: dict[str, dict],
         *,
         dry_run: bool = False,
-    ) -> tuple[list[dict], int, set[str]]:
+    ) -> tuple[list[dict], set[str], set[str]]:
         """Join one delta's packets into contact rows for every changed individual.
 
         A delta returns only what changed: an individual whose name changed
@@ -2646,7 +2646,7 @@ class DynamicSyncEngine:
         - A new individual is created only as the full sync would: through an
           activity at a workplace in the window or already an account.
 
-        Returns the rows, the number of new individuals left out, and the
+        Returns the rows, the new individuals left out, and the
         individuals written without their parent or department, whose
         pending failures stay open (_sync_hcps). A dry run reads nothing from
         Dataverse, so it treats every individual as an existing contact.
@@ -2669,7 +2669,7 @@ class DynamicSyncEngine:
             self._lookup_accounts_bulk(wanted)
 
         composed = []
-        left_out = 0
+        left_out: set[str] = set()
         partial: set[str] = set()
         for individual_eid, individual_record in individuals.items():
             activity_record = activities_by_individual.get(individual_eid)
@@ -2680,7 +2680,7 @@ class DynamicSyncEngine:
                 or (workplace_eid in self._account_cache and workplace_eid not in self._retired_account_eids)
             )
             if not (dry_run or individual_eid in self._contact_cache or known_workplace):
-                left_out += 1
+                left_out.add(individual_eid)
                 continue
             if not (known_workplace and activity.get("isMainActivity")):
                 activity_record = None
@@ -2691,6 +2691,39 @@ class DynamicSyncEngine:
                 compose_hcp_result(individual_record, activity_record, workplace_record)
             )
         return composed, left_out, partial
+
+    def _hold_for_retry(self, individual_eids: set[str], activities: list[dict]) -> None:
+        """Record retryable failures for new individuals a delta left out.
+
+        Their activity at a contracted workplace may come in a later window,
+        or their workplace's account may still be missing. Nothing else
+        writes them before the next full sync: the retry creates the contact
+        once OneKey places it, then its activities.
+        """
+        for individual_eid in sorted(individual_eids):
+            self.tracer.record_failure(
+                phase=PHASE_HCP,
+                entity="contact",
+                source_id=individual_eid,
+                operation="create",
+                message="New contact not created: no activity at a contracted workplace yet",
+                category="lookup",
+                retryable=True,
+            )
+        for record in activities:
+            activity = record.get("activity") or {}
+            activity_eid = activity.get("activityEid")
+            if activity_eid and activity.get("individualEid") in individual_eids:
+                self.tracer.record_failure(
+                    phase=PHASE_HCP_ACTIVITY,
+                    entity="ts_affiliation",
+                    source_id=activity_eid,
+                    operation="relate",
+                    message=f"Activity not written: contact {activity['individualEid']} not created yet",
+                    external_id=activity_eid,
+                    category="lookup",
+                    retryable=True,
+                )
 
     def _sync_hcps(
         self,
@@ -3076,12 +3109,14 @@ class DynamicSyncEngine:
             # outside the contracted workplaces.
             partial: set[str] = set()
             if individuals:
-                composed, result["unjoined"]["individuals"], partial = self._compose_delta_hcps(
+                composed, left_out, partial = self._compose_delta_hcps(
                     individuals,
                     activities_by_individual,
                     workplace_index,
                     dry_run=dry_run,
                 )
+                result["unjoined"]["individuals"] = len(left_out)
+                self._hold_for_retry(left_out, all_activities)
                 result["contacts"] = self._sync_hcps(
                     codebase,
                     dry_run=dry_run,
