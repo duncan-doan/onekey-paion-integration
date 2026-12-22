@@ -20,6 +20,7 @@ from integration.job_trace import (
     PHASE_HCO,
     PHASE_HCP,
     PHASE_HCP_ACTIVITY,
+    PHASE_HIERARCHY,
     RETRY_IGNORED,
     RETRY_PENDING,
     RETRY_RESOLVED,
@@ -1242,3 +1243,48 @@ def test_inconsistent_search_or_workplace_detail_does_not_move_a_contact(mode):
     engine = ContactEngine(FakeDataverse(), InconsistentPlacement([_activity_record("WUKA1", "WUKH1", True)]))
     result = retry_pending_failures(engine, rows=[_contact_row()])
     assert result["pending"] == 1 and engine.composed == []
+
+
+class ManagedWorkplaceOneKey:
+    """WUKH1, managed by WUKH9 and linked to it, as OneKey returns it by id."""
+
+    def get_by_id(self, eid, entity_type, cod_base=None):
+        return {"codBase": cod_base, "workplace": {
+            "workplaceEid": eid, "officialName": "Ward", "managerWorkplaceEid": "WUKH9",
+            "relations": [{"typeCode": "workplaceToWorkplaceLink", "onekeyEid": "WUKH9",
+                           "linkCode": "HIE", "isParent": False}],
+        }}
+
+
+@pytest.mark.parametrize("phase,entity,message", [
+    (PHASE_HIERARCHY, ENTITY_ACCOUNT, "Parent account not found"),
+    (PHASE_HCO, ENTITY_AFFILIATION, "account not found for WUKH9"),
+])
+def test_a_link_retry_to_an_account_missing_in_dataverse_is_not_resolved(tmp_path, phase, entity, message):
+    # Filtering the link's ends to existing accounts dropped the link before
+    # the phase could report the missing one, so the row was marked Resolved.
+    from test_dynamic_sync import KnownDataverse, _engine
+
+    db = KnownDataverse(accounts={"WUKH1"})
+    engine, _ = _engine(tmp_path, db)
+    engine.onekey = ManagedWorkplaceOneKey()
+    result = retry_pending_failures(engine, rows=[_row(source_id="WUKH1", phase=phase, entity=entity)])
+    assert (result["resolved"], result["ignored"]) == (0, 1)
+    assert any(message in str(failure.get("message")) for failure in engine.tracer.recent_failures)
+
+
+@pytest.mark.parametrize("workplace,status,message", [
+    ("missing", "pending", "until its workplace account exists"),
+    ("retired", "ignored", "retired from the contract"),
+])
+def test_an_update_only_retry_without_a_contact_says_why_and_reads_no_detail(workplace, status, message):
+    # The sync skips an update-only person without a contact, so the row was
+    # retried as "not confirmed" until Ignored, reading OneKey every night.
+    onekey = ActivityOneKey([_activity_record("WUKA1", "WUKH9", True)])
+    accounts, retired = ({"WUKH9"}, {"WUKH9"}) if workplace == "retired" else ((), ())
+    engine = ContactEngine(FakeDataverse(), onekey, accounts=accounts, retired=retired)
+    engine._lookup_contacts_bulk = lambda ids: {}
+    result = retry_pending_failures(engine, rows=[_contact_row()])
+    assert result[status] == 1 and engine.composed == []
+    assert message in _failure_updates(engine.dataverse)[-1][2]["ts_errormessage"]
+    assert ("get_by_id", "ACTIVITY") not in onekey.calls

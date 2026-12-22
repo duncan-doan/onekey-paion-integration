@@ -626,7 +626,9 @@ def _execute_step(engine, name: str, codebase: str, rows: list[dict]) -> list[di
                     allow.add(str(flat["workplaceEid"]))
                 if flat.get("parentWorkplaceEid"):
                     allow.add(str(flat["parentWorkplaceEid"]))
-            allow = engine._eligible_accounts(allow)
+            # Keep a parent missing from Dataverse: the phase reports it, and
+            # dropping it here would let the row be marked Resolved unlinked.
+            allow -= engine._retired_account_eids
             engine._last_step_stats = (
                 "hierarchy",
                 engine._sync_hierarchy(flats, allowed_workplace_eids=allow),
@@ -635,7 +637,9 @@ def _execute_step(engine, name: str, codebase: str, rows: list[dict]) -> list[di
     if name == "affiliations":
         raws, issues = _raw_workplaces(engine, codebase, rows)
         if raws:
-            allow = engine._eligible_accounts(_relation_allow_set(raws))
+            # As for hierarchy: only retirement removes an end, so a missing
+            # account is still reported as not found.
+            allow = _relation_allow_set(raws) - engine._retired_account_eids
             engine._contracted_workplace_eids |= allow
             engine._last_step_stats = (
                 "affiliations",
@@ -735,6 +739,16 @@ def _raw_workplaces(engine, codebase: str, rows: list[dict]) -> tuple[list[dict]
     return raws, issues
 
 
+def _no_contact_to_update(engine, eid: str, matches: list[dict]) -> dict:
+    """Retry only while one of the workplaces could still become an account."""
+    workplaces = {match["activity"].get("workplaceEid") for match in matches}
+    if workplaces <= engine._retired_account_eids:
+        return _retry_issue(
+            eid, "No contact to update: its workplaces were retired from the contract", retryable=False
+        )
+    return _retry_issue(eid, "No contact to update until its workplace account exists")
+
+
 def _relation_allow_set(raws: list[dict]) -> set[str]:
     """Both ends of each relation already present on the workplace packet."""
     allow = set()
@@ -753,7 +767,7 @@ def _relation_allow_set(raws: list[dict]) -> set[str]:
 def _composed_hcps(engine, codebase: str, rows: list[dict]) -> tuple[list[dict], list[dict], set[str]]:
     """Read contacts via their activities. Check workplace membership once for the batch."""
     ids = list(dict.fromkeys(row["source_id"] for row in rows))
-    engine._lookup_contacts_bulk(ids)
+    existing = engine._lookup_contacts_bulk(ids)
     candidates: dict[str, list[dict]] = {}
     issues: list[dict] = []
     workplaces: set[str] = set()
@@ -793,6 +807,10 @@ def _composed_hcps(engine, codebase: str, rows: list[dict]) -> tuple[list[dict],
     for eid, matches in candidates.items():
         eligible = [m for m in matches if m["activity"].get("workplaceEid") in contracted]
         placing = main_activity_by_individual(eligible, active=engine._active_activity).get(eid)
+        if not eligible and eid not in existing:
+            # Update only, and no contact to update: the sync would skip it.
+            issues.append(_no_contact_to_update(engine, eid, matches))
+            continue
         chosen = placing or main_activity_by_individual(matches)[eid]
         activity = chosen["activity"]
         activity_eid = activity["activityEid"]
